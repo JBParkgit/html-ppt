@@ -49,6 +49,7 @@ const IO = (() => {
     }
     const data = { format: 'html-presentation-studio', version: 1, savedAt: new Date().toISOString(), deck, media };
     download(safeName(deck.title) + '.hppt.json', new Blob([JSON.stringify(data)], { type: 'application/json' }));
+    Library.markSaved();
     UI.toast('프로젝트 파일을 저장했습니다');
   }
 
@@ -58,6 +59,8 @@ const IO = (() => {
     try { data = JSON.parse(await file.text()); } catch (e) { UI.toast('파일을 읽을 수 없습니다', 'error'); return; }
     const deck = data.deck || data;
     if (!deck || !Array.isArray(deck.slides)) { UI.toast('올바른 프레젠테이션 파일이 아닙니다', 'error'); return; }
+    // 지금 발표에 저장하지 않은 수정 내용이 있으면 저장할지 먼저 묻는다 (opts.asked: 부른 쪽에서 이미 물었음)
+    if (!(opts && opts.asked) && !(await Library.confirmLeave())) return;
     const map = new Map();
     const media = data.media || {};
     const url = (opts && opts.url) || '';
@@ -95,6 +98,10 @@ const IO = (() => {
     deck.theme = deck.theme || { id: 'classic' };
     Panels.invalidateThumbs();
     Store.setDeck(deck);
+    // 방금 연 내용이 "저장된 상태"다. decks 폴더의 파일이면 그 파일과 이어 두고(내 발표에 저장 = 덮어쓰기), 아니면 끊는다.
+    const m = /^\/decks\/(.+)$/.exec(url);
+    if (m) Library.linkTo(m[1].split('/').map(decodeURIComponent).join('/')); else Library.unlink();
+    Library.markSaved();
     document.getElementById('doc-title').value = deck.title || '';
     if (lost) UI.toast(`“${deck.title || file.name}” 을(를) 열었지만 미디어 ${lost}개를 찾지 못했습니다 — 발표 파일과 같은 폴더의 media 폴더가 있어야 합니다 (📚 내 발표에서 여세요)`, 'warn');
     else UI.toast('“' + (deck.title || file.name) + '” 을(를) 열었습니다');

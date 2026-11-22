@@ -144,7 +144,11 @@ const Library = (() => {
     const files = (await api('/api/decks')).files;
     const taken = new Set(files.map((f) => f.path));
     let path = linked(), overwrite = false;
-    if (path && taken.has(path) && !opts.asNew) {
+    if (opts.path !== undefined) {
+      // 저장할 자리를 이미 정해서 부른 경우 (다른 발표를 열기 전 "저장하고 계속") — 묻지 않는다
+      path = opts.path && taken.has(opts.path) ? opts.path : '';
+      overwrite = !!path;
+    } else if (path && taken.has(path) && !opts.asNew) {
       // 내 발표에서 연 파일이면 그 파일에 덮어쓸지 묻는다
       overwrite = window.confirm(`"decks/${path}" 에 덮어쓸까요?\n\n확인 = 이 파일에 덮어쓰기\n취소 = 새 파일로 따로 저장`);
       if (!overwrite) path = '';
@@ -155,6 +159,7 @@ const Library = (() => {
       const cur = await currentData(path);
       await putFile(path, JSON.stringify(cur.data), overwrite);
       setLinked(path);
+      L.markSaved();
       cache.delete(path);
       if (cur.missing) UI.toast(`내 발표에 저장했지만 미디어 ${cur.missing}개는 찾지 못해 폴더에 넣지 못했습니다 — decks/${path}`, 'warn');
       else UI.toast(`내 발표에 저장했습니다 — decks/${path}${cur.saved && dirName(path) ? ` (미디어 ${cur.saved}개는 같은 폴더의 media 에)` : ''}`);
@@ -164,6 +169,66 @@ const Library = (() => {
   L.available = async function () {
     if (!/^https?:$/.test(location.protocol)) return false;
     try { await api('/api/library'); return true; } catch (e) { return false; }
+  };
+
+  /* ---------- 저장하지 않은 수정 내용 지키기 ----------
+   * 편집기의 자동 저장은 "지금 열려 있는 발표" 한 자리뿐이라, 다른 발표를 열거나 새로 만들면 지금 발표가 그 자리에서 밀려난다.
+   * 마지막으로 파일에 저장하거나 파일에서 연 뒤로 발표가 바뀌었으면, 바꾸기 전에 저장할지 묻는다.
+   *  - 저장한 시점의 발표 지문(글자 수 + 해시)을 localStorage('hppt.savedSig') 에 둔다. Claude 가 고친 것도 수정으로 친다.
+   *  - 내 발표에서 연 파일의 내용이 지금 발표와 같으면(Claude 가 파일로 저장해 둔 경우) 저장된 것으로 본다. */
+  const SIG_KEY = 'hppt.savedSig';
+  const sigOf = (deck) => { const s = JSON.stringify(deck); let x = 5381; for (let i = 0; i < s.length; i++) x = ((x << 5) + x + s.charCodeAt(i)) | 0; return s.length + ':' + x; };
+  L.markSaved = function () { try { localStorage.setItem(SIG_KEY, sigOf(Store.deck)); } catch (e) { /* 저장소 막힘 */ } };
+  // 지금 발표가 어느 파일과도 이어져 있지 않다고 표시한다 (새로 만들었거나 decks 밖의 파일을 열었을 때)
+  L.unlink = function () { setLinked(''); };
+  L.linkTo = function (p) { setLinked(p); };
+  // 다른 발표로 바꿔도 되면 true. 수정한 내용이 있으면 저장할지 묻고, 취소하면 false.
+  L.confirmLeave = async function (doing) {
+    if (typeof Editor !== 'undefined' && Editor.editing) Editor.commitEdit();
+    let saved = '';
+    try { saved = localStorage.getItem(SIG_KEY) || ''; } catch (e) { /* 저장소 막힘 */ }
+    if (saved && saved === sigOf(Store.deck)) return true;
+    // 이어진 파일을 살펴본다: 내용이 같으면 저장된 것이고, 같은 발표(제목이 같음)면 거기에 덮어쓴다
+    const online = await L.available();
+    let target = '';
+    const lp = linked();
+    if (online && lp) {
+      try {
+        const data = await (await fetch(fileUrl(lp), { cache: 'no-store' })).json();
+        const fd = data.deck || data;
+        if (JSON.stringify(fd) === JSON.stringify(Store.deck)) { L.markSaved(); return true; }
+        if ((fd.title || '') === (Store.deck.title || '')) target = lp;
+      } catch (e) { /* 파일이 없어졌다 — 새 파일로 저장한다 */ }
+    }
+    const where = !online ? '파일로 내려받아 저장합니다 (다운로드 폴더).'
+      : target ? `저장 위치: decks/${target} (덮어쓰기)`
+        : '저장 위치: 📚 내 발표에 새 파일로 저장합니다.';
+    const body = h('div', { class: 'leave-ask' },
+      h('p', null, `“${Store.deck.title || '제목 없는 발표'}” 에 저장하지 않은 수정 내용이 있습니다.`),
+      h('p', null, `${doing || '다른 발표를 열면'} 지금 발표는 편집기에서 사라집니다. 먼저 저장할까요?`),
+      h('p', { class: 'p-hint' }, where));
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = (v) => { if (!done) { done = true; resolve(v); } return true; };
+      const save = async () => {
+        if (online) { if (!(await L.saveCurrent({ path: target }))) return false; } // 저장에 실패하면 창을 그대로 둔다
+        else { await IO.saveProject(); }
+        return finish(true);
+      };
+      UI.modal('수정한 내용을 저장할까요?', body, [
+        ['취소', () => finish(false)],
+        ['저장하지 않고 계속', () => finish(true), 'danger'],
+        ['저장하고 계속', save, 'primary'],
+      ]);
+      // ✕ · Esc · 바깥 클릭으로 닫으면 취소
+      const bg = body.closest('.modal-bg');
+      if (bg) {
+        bg.querySelector('.modal-x').addEventListener('click', () => finish(false));
+        bg.addEventListener('pointerdown', (e) => { if (e.target === bg) finish(false); });
+        const onKey = (e) => { if (e.key === 'Escape') { document.removeEventListener('keydown', onKey, true); finish(false); } };
+        document.addEventListener('keydown', onKey, true);
+      }
+    });
   };
 
   /* ---------- 화면 ---------- */
@@ -213,9 +278,9 @@ const Library = (() => {
       try {
         const r = await fetch(fileUrl(f.path), { cache: 'no-store' });
         if (!r.ok) throw new Error(r.status);
+        if (!(await L.confirmLeave())) return; // 수정한 내용이 있으면 저장할지 먼저 묻는다
         close();
-        await IO.openProject(new File([await r.blob()], baseName(f.path) + '.hppt.json', { type: 'application/json' }), { url: fileUrl(f.path) });
-        setLinked(f.path);
+        await IO.openProject(new File([await r.blob()], baseName(f.path) + '.hppt.json', { type: 'application/json' }), { url: fileUrl(f.path), asked: true });
       } catch (e) { UI.toast('파일을 열 수 없습니다: decks/' + f.path, 'error'); }
     };
     const star = async (paths, on) => { await setMeta(paths, { starred: on || null }); draw(); };

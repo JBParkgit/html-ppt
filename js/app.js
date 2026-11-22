@@ -186,7 +186,7 @@ const App = (() => {
       ['🖨 PDF로 인쇄', () => IO.printPDF(), 'Ctrl+P'],
       ['🎬 동영상으로 만들기', () => A.makeVideo(), ''],
       '-',
-      ['✨ 예제 프레젠테이션 불러오기', () => { if (confirm('현재 문서를 예제로 바꿀까요? (Ctrl+Z 로 되돌리기 가능)')) { Panels.invalidateThumbs(); Store.setDeck(demoDeck()); $('#doc-title').value = Store.deck.title; } }, ''],
+      ['✨ 예제 프레젠테이션 불러오기', async () => { if (!(await Library.confirmLeave('예제를 불러오면'))) return; if (confirm('현재 문서를 예제로 바꿀까요? (Ctrl+Z 로 되돌리기 가능)')) { Panels.invalidateThumbs(); Store.setDeck(demoDeck()); Library.unlink(); Library.markSaved(); $('#doc-title').value = Store.deck.title; } }, ''],
       ['🧹 사용하지 않는 미디어 정리', async () => { const n = await Media.clearUnused(Store.allMediaSrcs().concat(MusicBox.srcs())); UI.toast(`미디어 ${n}개를 정리했습니다`); }, ''],
       ['⌨ 단축키 도움말', () => A.help(), 'F1'],
     ]));
@@ -1650,6 +1650,9 @@ const App = (() => {
         } else d.slides.push(buildLayout(d, 'title', {}, { animate: true }));
         Panels.invalidateThumbs();
         Store.setDeck(d);
+        // 새 발표는 아직 어느 파일과도 이어져 있지 않다. 지금 모습을 기준으로 삼아, 고친 뒤에만 저장할지 묻는다.
+        Library.unlink();
+        Library.markSaved();
         $('#doc-title').value = d.title;
         Editor.setZoom('fit');
       } else A.setTheme(pick);
@@ -1699,11 +1702,12 @@ const App = (() => {
     renderGrid();
     renderDetail();
     const body = h('div', { class: 'tg-wrap' }, top, grid, detail,
-      isNew ? h('p', { class: 'p-hint' }, '현재 문서는 대체됩니다. 필요하면 먼저 파일로 저장하세요. (Ctrl+Z 로 되돌리기 가능)') : null);
+      isNew ? h('p', { class: 'p-hint' }, '현재 문서는 대체됩니다. (Ctrl+Z 로 되돌리기 가능)') : null);
     close = UI.modal(isNew ? '새 프레젠테이션 — 테마 선택' : '테마 한눈에 보기', body, [['취소', () => true], [isNew ? '만들기' : '이 테마 적용', create, 'primary']], { wide: true });
   };
 
-  A.newDeck = function () { A.themeGallery('new'); };
+  // 지금 발표에 저장하지 않은 수정 내용이 있으면 저장할지 먼저 묻는다
+  A.newDeck = async function () { if (await Library.confirmLeave('새 프레젠테이션을 만들면')) A.themeGallery('new'); };
 
   /* ---------------- 발표 ---------------- */
   A.present = function (start, opts) {

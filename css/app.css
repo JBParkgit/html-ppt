@@ -703,3 +703,7 @@ body.presenting > *:not(.hp-pres):not(#toasts) { visibility: hidden; }
 .lib-strip { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px; max-height: 64px; overflow-y: auto; }
 .lib-pg { min-width: 28px; height: 24px; padding: 0 6px; border: 1px solid var(--line); border-radius: 12px; background: #fff; font-size: 11px; }
 .lib-pg.on { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); font-weight: 700; }
+
+/* 수정한 내용을 저장할지 묻는 창 */
+.leave-ask p { margin: 0 0 10px; line-height: 1.6; }
+.leave-ask .p-hint { margin-bottom: 0; }
