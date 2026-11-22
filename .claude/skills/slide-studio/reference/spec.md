@@ -94,6 +94,12 @@ patch: `{ "op": "music", "track": "01", "slides": "2-4", "volume": 0.5 }`, `{ "o
 공통: `type`, `x`, `y`, `w`, `h` (px 또는 `"12%"`), `rotation`, `opacity`(0–1), `shadow`(0–40), `role`, `key`(모핑용 이름 — 다른 슬라이드에서 같은 key 끼리 변형),
 `anim`(이 요소에 붙일 애니메이션: `"rise"` 또는 `{effect, trigger, duration, delay}`), `action`, `hover`, `startHidden`.
 
+**효과** (모든 요소, 편집기 속성 패널 ▸ 효과와 같은 값): `shadowFx`(`{x, y, blur, color}` — 색·방향을 정하는 그림자, `shadow` 숫자 대신), `glow`(`{color, size, strength 1–4}` 빛 번짐),
+`fxBlur`(px, 요소 전체 흐림), `fx`(`{brightness, contrast, saturate, hue(도), grayscale, sepia, invert}` 색 보정), `blend`(multiply·screen·overlay 등 겹침 방식).
+텍스트·도형 상자: `grad`(`{angle, colors: ["#…", "#…"]}` 그라데이션 채우기), `innerShadow`(`{x, y, blur, color}`), `backdropBlur`(px, 유리 — fill 을 rgba 로 반투명하게. 빛 번짐·색 보정·흐림과 함께 쓰면 꺼진다), `borderStyle`(solid·dashed·dotted·double).
+글자: `textShadowFx`(`{x, y, blur, color}`), `textStroke`(`{width, color}` 외곽선 — 보이는 굵기는 width 의 절반), `textGrad`(`{angle, colors}` 그라데이션 글자).
+값을 지우려면 `null` 을 준다. 과하게 쓰지 않는다 — 한 슬라이드에 강조 한두 곳.
+
 | type | 주요 속성 |
 |---|---|
 | `text` | `text`(서식 문법), fontSize, color, fontFamily, bold, italic, underline, align(left\|center\|right\|justify), valign(top\|middle\|bottom), lineHeight, letterSpacing, padding, fill(배경), borderWidth, borderColor, radius, textShadow |

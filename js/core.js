@@ -1451,10 +1451,62 @@ function PlayerCore() {
     return mv;
   }
 
+  /* ---------- 요소 효과 (속성 패널 ▸ 효과 · 스타일 프리셋) ----------
+     모든 요소: shadowFx({ x, y, blur, color } — 있으면 shadow 숫자 대신 쓴다), glow({ color, size, strength } 빛 번짐),
+               fxBlur(px, 요소 전체 흐림), fx({ brightness, contrast, saturate, hue(도), grayscale, sepia, invert } 색 보정), blend(겹침 방식)
+     상자(텍스트·도형·이미지 등 .hp-box): grad({ angle, colors: [색, 색, …] } 그라데이션 채우기 — fill 대신), innerShadow({ x, y, blur, color } 안쪽 그림자),
+               backdropBlur(px, 뒤 그림을 흐리게 비추는 유리 — 채우기를 rgba 로 반투명하게), borderStyle(solid|dashed|dotted|double)
+     글자(텍스트·도형): textShadowFx({ x, y, blur, color }), textStroke({ width, color } 외곽선), textGrad({ angle, colors } 그라데이션 글자)
+     색 문자열은 문서 파일에서 그대로 오므로 색에 쓰는 글자만 남긴다. */
+  const safeColor = (c, def) => String(c || def || '#000000').replace(/[^#\w(),.% -]/g, '');
+  const pxv = (v, def) => (v == null || isNaN(+v) ? (def || 0) : +v).toFixed(1) + 'px';
+  const shadowCss = (s) => `${pxv(s.x)} ${pxv(s.y, 8)} ${pxv(Math.max(0, s.blur == null ? 16 : +s.blur || 0))} ${safeColor(s.color, 'rgba(0,0,0,.35)')}`;
+  const oldShadow = (n) => `0 ${+n}px ${+n * 2}px rgba(0,0,0,.35)`;
+  function gradCss(g) {
+    if (!g || !Array.isArray(g.colors) || g.colors.length < 2) return '';
+    return `linear-gradient(${Math.round(+g.angle || 0)}deg, ${g.colors.slice(0, 6).map((c) => safeColor(c)).join(', ')})`;
+  }
+  // 요소 전체(.hp-el)에 거는 필터: 색 보정 → 흐림 → 빛 번짐 → 그림자 순서
+  function elFilter(el) {
+    const f = [], c = el.fx;
+    if (c && typeof c === 'object') {
+      const add = (k, name, def, unit) => { if (c[k] != null && !isNaN(+c[k]) && +c[k] !== def) f.push(`${name}(${+c[k]}${unit || ''})`); };
+      add('brightness', 'brightness', 1); add('contrast', 'contrast', 1); add('saturate', 'saturate', 1); add('hue', 'hue-rotate', 0, 'deg');
+      add('grayscale', 'grayscale', 0); add('sepia', 'sepia', 0); add('invert', 'invert', 0);
+    }
+    if (+el.fxBlur > 0) f.push(`blur(${pxv(el.fxBlur)})`);
+    if (el.type !== 'path') { const g = glowFilter(el.glow); if (g) f.push(g); } // 펜 선의 빛 번짐은 선에 직접 건다 (renderPath)
+    // 유리(backdropBlur)는 필터가 걸린 조상이 있으면 뒤 그림을 못 보므로, 그때의 그림자는 상자에 직접 그린다 (applyBoxStyle)
+    if (!(+el.backdropBlur > 0)) {
+      if (el.shadowFx) f.push(`drop-shadow(${shadowCss(el.shadowFx)})`);
+      else if (+el.shadow > 0) f.push(`drop-shadow(${oldShadow(el.shadow)})`);
+    }
+    return f.join(' ');
+  }
+  // 글자 채우기: 그라데이션 글자 (.hp-tc 에 건다)
+  function applyTextFill(c, el) {
+    const g = gradCss(el.textGrad);
+    if (!g) return;
+    c.style.background = g;
+    c.style.webkitBackgroundClip = 'text';
+    c.style.backgroundClip = 'text';
+    c.style.color = 'transparent';
+  }
+
   function applyBoxStyle(box, el) {
     const st = box.style;
     if (el.fill && el.fill !== 'transparent') st.background = el.fill;
-    if (el.borderWidth) st.border = `${el.borderWidth}px ${el.borderStyle || 'solid'} ${el.borderColor || '#000'}`;
+    const grad = gradCss(el.grad);
+    if (grad) st.background = grad;
+    const bs = [];
+    if (el.innerShadow) bs.push('inset ' + shadowCss(el.innerShadow));
+    if (+el.backdropBlur > 0) {
+      st.backdropFilter = `blur(${pxv(el.backdropBlur)})`;
+      st.webkitBackdropFilter = st.backdropFilter;
+      if (el.shadowFx) bs.push(shadowCss(el.shadowFx)); else if (+el.shadow > 0) bs.push(oldShadow(el.shadow));
+    }
+    if (bs.length) st.boxShadow = bs.join(', ');
+    if (el.borderWidth) st.border = `${+el.borderWidth || 0}px ${/^(solid|dashed|dotted|double)$/.test(el.borderStyle) ? el.borderStyle : 'solid'} ${safeColor(el.borderColor, '#000')}`;
     const shp = SHAPES[el.shape];
     if (el.type === 'shape' && shp) {
       if (shp.clip) st.clipPath = shp.clip;
@@ -1476,7 +1528,13 @@ function PlayerCore() {
     st.letterSpacing = (el.letterSpacing || 0) + 'px';
     st.padding = (el.padding != null ? el.padding : 8) + 'px';
     st.justifyContent = { top: 'flex-start', middle: 'center', bottom: 'flex-end' }[el.valign || 'top'];
-    if (el.textShadow) st.textShadow = '0 4px 18px rgba(0,0,0,.45)';
+    if (el.textShadowFx) st.textShadow = shadowCss(el.textShadowFx);
+    else if (el.textShadow) st.textShadow = '0 4px 18px rgba(0,0,0,.45)';
+    if (el.textStroke && +el.textStroke.width > 0) {
+      // 외곽선은 글자 뒤에 그려 획이 가늘어지지 않게 한다 (보이는 굵기는 width 의 절반)
+      st.webkitTextStroke = `${pxv(el.textStroke.width)} ${safeColor(el.textStroke.color, '#000')}`;
+      st.paintOrder = 'stroke fill';
+    }
   }
 
   /* ---------- 펜 선 (path) ----------
@@ -1557,7 +1615,8 @@ function PlayerCore() {
     st.zIndex = index + 1;
     if (el.rotation) st.transform = `rotate(${el.rotation}deg)`;
     if (el.opacity != null && el.opacity < 1) st.opacity = el.opacity;
-    if (el.shadow) st.filter = `drop-shadow(0 ${el.shadow}px ${el.shadow * 2}px rgba(0,0,0,.35))`;
+    const flt = elFilter(el);
+    if (flt) st.filter = flt;
     if (el.blend && /^[a-z-]+$/.test(el.blend) && el.blend !== 'normal') st.mixBlendMode = el.blend;
     w.dataset.mkey = el.mkey || el.id;
     const sig = elSig(el);
@@ -1591,6 +1650,7 @@ function PlayerCore() {
         const c = document.createElement('div');
         c.className = 'hp-tc';
         c.innerHTML = el.html || '';
+        applyTextFill(c, el);
         t.appendChild(c);
         box.appendChild(t);
       }
@@ -3774,5 +3834,5 @@ html,body{margin:0;height:100%;background:#12141c;color:#e9ecf3;font-family:'Not
     doc.head.appendChild(st);
   }
 
-  return { glowFilter, hooks, setLive3d, elSig, tokenizeCode, matchTokens, CODE_LANGS, ANIMS, ANIM_CATS, TRANSITIONS, SHAPES, BG_FX, BG_FX_CATS, BG_FX_COLORS, BG_FX_RETIRED, ACTIONS, HOVERS, CHART_TYPES, CHART_PALETTE, renderChart, animateChart, countUp, DRAW_FX, DRAW_DIRS, pathD, pathSegs, samplePath, bez, animateVisibleCharts, renderSlide, renderElement, buildGroups, applyState, playGroup, previewAll, playTransition, Presenter, pickShowScreen, CSS, injectCSS, parseEmbed, embedSrc, esc, csvRows };
+  return { glowFilter, elFilter, gradCss, shadowCss, applyBoxStyle, applyTextStyle, applyTextFill, hooks, setLive3d, elSig, tokenizeCode, matchTokens, CODE_LANGS, ANIMS, ANIM_CATS, TRANSITIONS, SHAPES, BG_FX, BG_FX_CATS, BG_FX_COLORS, BG_FX_RETIRED, ACTIONS, HOVERS, CHART_TYPES, CHART_PALETTE, renderChart, animateChart, countUp, DRAW_FX, DRAW_DIRS, pathD, pathSegs, samplePath, bez, animateVisibleCharts, renderSlide, renderElement, buildGroups, applyState, playGroup, previewAll, playTransition, Presenter, pickShowScreen, CSS, injectCSS, parseEmbed, embedSrc, esc, csvRows };
 }

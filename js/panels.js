@@ -421,6 +421,9 @@ const Panels = (() => {
       row('회전', num(el, 'rotation', { def: 0 }), h('span', { class: 'p-unit' }, '°')),
       row('투명도', range(el, 'opacity', 0, 1, 0.05, 1))));
 
+    // 스타일 프리셋: 모양(색·테두리·그림자·효과)을 한 번에 입힌다 (js/styles.js)
+    body.appendChild(Styles.presetSection(el, sel));
+
     if (el.type === 'text' || el.type === 'shape') {
       if (el.type === 'shape') {
         body.appendChild(section('도형',
@@ -428,14 +431,13 @@ const Panels = (() => {
           row('채우기', color(el, 'fill', '#4dabf7'), h('button', { class: 'p-mini', onclick: () => { setEls('fill', 'transparent'); done(); } }, '없음')),
           el.shape === 'line' ? row('선 두께', num(el, 'lineWidth', { def: 6, min: 1 })) : null,
           el.shape !== 'line' ? row('테두리', num(el, 'borderWidth', { def: 0, min: 0 }), color(el, 'borderColor', '#000000')) : null,
-          el.shape === 'rect' || el.shape === 'rounded' ? row('모서리', num(el, 'radius', { def: el.shape === 'rounded' ? 32 : 0, min: 0 })) : null,
-          row('그림자', range(el, 'shadow', 0, 40, 1, 0))));
+          el.shape === 'rect' || el.shape === 'rounded' ? row('모서리', num(el, 'radius', { def: el.shape === 'rounded' ? 32 : 0, min: 0 })) : null));
       }
       if (el.type !== 'shape' || el.shape !== 'line') {
         body.appendChild(section('텍스트',
           row('글꼴', select(el, 'fontFamily', [['', '테마 기본']].concat(FONTS))),
           row('크기', num(el, 'fontSize', { min: 6 }), btns([['A−', () => bump(-4), false, '작게'], ['A+', () => bump(4), false, '크게']])),
-          row('색', color(el, 'color', '#222222'), check(el, 'textShadow', '그림자')),
+          row('색', color(el, 'color', '#222222')),
           row('스타일', btns([['<b>B</b>', () => toggle('bold'), el.bold, '굵게 (Ctrl+B)'], ['<i>I</i>', () => toggle('italic'), el.italic, '기울임'], ['<u>U</u>', () => toggle('underline'), el.underline, '밑줄']])),
           row('가로 정렬', btns([['⯇', () => setOne('align', 'left'), el.align === 'left', '왼쪽'], ['≡', () => setOne('align', 'center'), el.align === 'center', '가운데'], ['⯈', () => setOne('align', 'right'), el.align === 'right', '오른쪽'], ['☰', () => setOne('align', 'justify'), el.align === 'justify', '양쪽']])),
           row('세로 정렬', btns([['위', () => setOne('valign', 'top'), (el.valign || 'top') === 'top'], ['중간', () => setOne('valign', 'middle'), el.valign === 'middle'], ['아래', () => setOne('valign', 'bottom'), el.valign === 'bottom']])),
@@ -450,8 +452,7 @@ const Panels = (() => {
         body.appendChild(section('배경과 테두리',
           row('배경', color(el, 'fill', '#ffffff'), h('button', { class: 'p-mini', onclick: () => { setEls('fill', 'transparent'); done(); } }, '없음')),
           row('테두리', num(el, 'borderWidth', { def: 0, min: 0 }), color(el, 'borderColor', '#000000')),
-          row('모서리', num(el, 'radius', { def: 0, min: 0 })),
-          row('그림자', range(el, 'shadow', 0, 40, 1, 0))));
+          row('모서리', num(el, 'radius', { def: 0, min: 0 }))));
       }
     }
     if (el.type === 'image') {
@@ -460,7 +461,6 @@ const Panels = (() => {
         row('맞춤', select(el, 'fit', [['cover', '채우기 (자르기)'], ['contain', '맞추기 (전체 보기)'], ['fill', '늘이기']])),
         row('모서리', num(el, 'radius', { def: 0, min: 0 })),
         row('테두리', num(el, 'borderWidth', { def: 0, min: 0 }), color(el, 'borderColor', '#ffffff')),
-        row('그림자', range(el, 'shadow', 0, 40, 1, 0)),
         row('흑백', range(el, 'grayscale', 0, 1, 0.05, 0)),
         row('밝기', range(el, 'brightness', 0.2, 2, 0.05, 1)),
         row('대비', range(el, 'contrast', 0.2, 2, 0.05, 1)),
@@ -662,6 +662,9 @@ const Panels = (() => {
     const others = Store.slide().elements.filter((x) => x.id !== el.id);
     const targetSel = () => h('select', { class: 'p-sel', onchange: (e) => setAct('target', e.target.value, true) },
       [h('option', { value: '' }, '— 대상 요소 선택 —')].concat(others.map((x) => h('option', { value: x.id, selected: act.target === x.id }, elLabel(x) + (x.startHidden ? ' (처음 숨김)' : '')))));
+    // 효과: 그림자 · 빛 번짐 · 그라데이션 · 유리 · 글자 효과 · 색 보정 · 겹침 (js/styles.js)
+    body.appendChild(Styles.effectSection(el));
+
     const actSec = section('상호작용 (발표 중 클릭)',
       row('클릭하면', h('select', { class: 'p-sel', onchange: (e) => setAct('type', e.target.value, true) }, Object.entries(Core.ACTIONS).map(([k, l]) => h('option', { value: k, selected: act.type === k }, l)))));
     if (act.type === 'goto') actSec.appendChild(row('슬라이드', h('input', { type: 'number', class: 'p-num', min: 1, max: Store.deck.slides.length, value: act.slide || (el.link ? +(el.link.match(/\d+/) || [1])[0] : 1), onchange: (e) => setAct('slide', +e.target.value) }), h('span', { class: 'p-unit' }, `/ ${Store.deck.slides.length}`)));
