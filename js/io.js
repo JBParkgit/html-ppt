@@ -14,13 +14,30 @@ const IO = (() => {
 
   function safeName(s) { return (String(s || 'presentation').replace(/[\\/:*?"<>|]+/g, '_').trim() || 'presentation').slice(0, 80); }
 
-  // idb: 참조를 data URL 로 바꾼 사본
+  // 미디어 참조를 data URL 로 바꾼 사본 — 내보낸 HTML 하나만 있으면(서버·assets 폴더 없이) 다 보이게 한다
+  //  - idb:<id>      이 브라우저(없으면 서버 백업)에 있는 파일
+  //  - assets/<파일> 처럼 앱 폴더 기준 경로로 적힌 파일 (Claude 가 넣은 이미지·영상·3D)
+  //  웹 주소(https:)와 이미 data: 인 것은 그대로 둔다.
   async function inlineDeck(deck) {
     const d = JSON.parse(JSON.stringify(deck));
     const cache = new Map();
+    let mediaMissing = 0;
+    const read = async (src) => {
+      try {
+        if (src.startsWith('idb:')) { const b = await Media.blobOf(src.slice(4)); return b ? await Media.blobToDataURL(b) : ''; }
+        const r = await fetch(src);
+        if (!r.ok) throw new Error(r.status);
+        return await Media.blobToDataURL(await r.blob());
+      } catch (e) { return null; }
+    };
     const conv = async (src) => {
-      if (!src || !src.startsWith('idb:')) return src;
-      if (!cache.has(src)) cache.set(src, await Media.toDataURL(src));
+      if (!src || /^(https?:|data:|blob:|\/\/)/i.test(src) || /^music\//.test(src)) return src;
+      if (!cache.has(src)) {
+        const v = await read(src);
+        if (!v) mediaMissing++;
+        // 읽지 못했으면: idb 는 비우고, 파일 경로는 그대로 둔다(HTML 옆에 그 파일이 있으면 보인다)
+        cache.set(src, v || (src.startsWith('idb:') ? '' : src));
+      }
       return cache.get(src);
     };
     for (const s of d.slides) {
@@ -31,11 +48,12 @@ const IO = (() => {
     let musicMissing = 0;
     for (const t of ((d.bgm && d.bgm.tracks) || [])) {
       if (!t.src) continue;
-      if (t.src.startsWith('idb:')) t.src = await conv(t.src);
-      else if (/^music\//.test(t.src)) {
+      if (!/^music\//.test(t.src)) t.src = await conv(t.src);
+      else {
         try { t.src = await Media.blobToDataURL(await (await fetch(t.src)).blob()); } catch (e) { musicMissing++; }
       }
     }
+    if (mediaMissing) UI.toast(`이미지·영상 등 미디어 ${mediaMissing}개를 HTML 에 넣지 못했습니다 — start.bat(로컬 서버)로 실행한 뒤 다시 내보내세요`, 'warn');
     if (musicMissing) UI.toast('내장 배경음악을 HTML 에 넣지 못했습니다 — start.bat(로컬 서버)로 실행한 뒤 다시 내보내세요', 'warn');
     return d;
   }
