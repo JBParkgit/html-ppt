@@ -684,6 +684,8 @@ async function embedFontsCss(deck) {
         const url = (block.match(/url\(([^)]+)\)/) || [])[1];
         if (!url) continue;
         const fr = await fetch(url.replace(/['"]/g, ''), { headers: { 'User-Agent': FONT_UA } });
+        // 이 묶음의 글자가 글꼴에 하나도 없으면(예: 라틴 전용 글꼴 + 한글 묶음) 구글이 400 을 준다 → 그 묶음만 건너뜀
+        if (fr.status === 400) continue;
         if (!fr.ok) throw new Error(`글꼴 파일을 받지 못했습니다 (${fam}, HTTP ${fr.status})`);
         const b64 = Buffer.from(await fr.arrayBuffer()).toString('base64');
         const fmt = (block.match(/format\(['"]?([^'")]+)/) || [])[1] || 'woff2';
