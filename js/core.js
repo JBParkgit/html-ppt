@@ -1584,6 +1584,7 @@ function PlayerCore() {
     const n = Math.max(1, Math.min(4, Math.round(g.strength || 1)));
     return Array.from({ length: n }, () => `drop-shadow(0 0 ${(+g.size).toFixed(1)}px ${color})`).join(' ');
   }
+  let pathMarkerSeq = 0;
   function renderPath(el, mode) {
     const sx = el.pw ? el.w / el.pw : 1, sy = el.ph ? el.h / el.ph : 1;
     const sw = el.strokeWidth != null ? +el.strokeWidth : 6;
@@ -1597,7 +1598,9 @@ function PlayerCore() {
     const da = arr || (DASHES[el.dash] ? DASHES[el.dash].map((v) => (v * Math.max(1, sw)).toFixed(2)).join(' ') : '');
     const glow = glowFilter(el.glow);
     const cap = !arr && el.dash === 'dot' ? 'round' : (el.cap || 'round');
-    const mid = 'hpm-' + el.id;
+    // 같은 슬라이드가 편집 화면·썸네일·발표 화면에 동시에 그려지므로 marker id 가 겹치면
+    // url(#id) 가 숨겨진 쪽 marker 를 가리켜 화살표 머리가 사라진다 → 그릴 때마다 다른 id
+    const mid = 'hpm-' + el.id + '-' + (++pathMarkerSeq).toString(36);
     const mk = (id, rev) => `<marker id="${id}" viewBox="0 0 10 10" refX="${rev ? 3 : 7}" refY="5" markerWidth="4.2" markerHeight="4.2" markerUnits="strokeWidth" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="${stroke}"/></marker>`;
     const defs = el.arrowStart || el.arrowEnd ? `<defs>${el.arrowStart ? mk(mid + 's', true) : ''}${el.arrowEnd ? mk(mid + 'e') : ''}</defs>` : '';
     const markers = (el.arrowStart ? ` marker-start="url(#${mid}s)"` : '') + (el.arrowEnd ? ` marker-end="url(#${mid}e)"` : '');
