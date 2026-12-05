@@ -2701,9 +2701,10 @@ function PlayerCore() {
         if (cf && !cf.classList.contains('hp-fv-open') && cf.querySelector('.hp-anim').style.visibility !== 'hidden') { this._openFullVideo(cf); return; }
         if (cf) return;
         if (e.target.closest('video[controls], iframe, a, [data-model3d]')) return;
+        if (Date.now() < (this._noClickUntil || 0)) return;   // 밀어 넘기기·길게 누르기 직후의 터치는 무시
         this.next();
       });
-      this.viewport.addEventListener('contextmenu', (e) => { e.preventDefault(); if (!this.editMode) this.prev(); });
+      this.viewport.addEventListener('contextmenu', (e) => { e.preventDefault(); if (Date.now() - (this._touchAt || 0) < 1500) return; if (!this.editMode) this.prev(); });
       let wheelLock = 0;
       this.viewport.addEventListener('wheel', (e) => {
         if (this._zoomed) { this._zoomBy(e.deltaY < 0 ? 1.15 : 1 / 1.15); return; }
@@ -2714,13 +2715,39 @@ function PlayerCore() {
       }, { passive: true });
       const laser = r.querySelector('.hp-laser');
       let hideT;
-      r.addEventListener('mousemove', (e) => {
+      const showUi = (ms) => { r.classList.add('hp-show-ui'); clearTimeout(hideT); hideT = setTimeout(() => r.classList.remove('hp-show-ui'), ms); };
+      // 조작 막대는 진짜 마우스가 움직일 때만 보인다 (휴대폰은 터치할 때마다 가짜 mousemove 를 보내므로 제외)
+      r.addEventListener('pointermove', (e) => {
         if (this.laser) { laser.style.left = e.clientX + 'px'; laser.style.top = e.clientY + 'px'; }
         if (this._zoomed) this.viewport.style.transformOrigin = `${e.clientX}px ${e.clientY}px`;
-        r.classList.add('hp-show-ui');
-        clearTimeout(hideT);
-        hideT = setTimeout(() => r.classList.remove('hp-show-ui'), 2200);
+        if (e.pointerType === 'mouse') showUi(2200);
       });
+      // 터치: 좌우로 밀면 이전/다음, 길게 누르면 조작 막대 (몇 초 뒤 자동으로 숨김)
+      let tx = 0, ty = 0, tt = 0, lpT = 0, moved = false;
+      const skipTouch = (t) => this.editMode || this._zoomed || this._zoomOn || (t.closest && t.closest('.hp-controls, model-viewer, [data-model3d], video[controls], iframe, a, .hp-ov, .hp-scr-box'));
+      r.addEventListener('touchstart', (e) => {
+        this._touchAt = Date.now();
+        if (e.touches.length !== 1) { clearTimeout(lpT); return; }
+        const t = e.touches[0]; tx = t.clientX; ty = t.clientY; tt = Date.now(); moved = false;
+        clearTimeout(lpT);
+        if (skipTouch(e.target)) return;
+        lpT = setTimeout(() => { if (!moved) { showUi(4000); this._noClickUntil = Date.now() + 700; } }, 550);
+      }, { passive: true });
+      r.addEventListener('touchmove', (e) => {
+        const t = e.touches[0];
+        if (t && Math.hypot(t.clientX - tx, t.clientY - ty) > 12) { moved = true; clearTimeout(lpT); }
+      }, { passive: true });
+      r.addEventListener('touchend', (e) => {
+        clearTimeout(lpT);
+        this._touchAt = Date.now();
+        const t = e.changedTouches[0];
+        if (!t || skipTouch(e.target)) return;
+        const dx = t.clientX - tx, dy = t.clientY - ty;
+        if (Date.now() - tt < 700 && Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.5) {
+          this._noClickUntil = Date.now() + 500;
+          if (dx < 0) this.next(); else this.prev();
+        }
+      }, { passive: true });
       const mv = r.querySelector('.hp-move');
       mv.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -3670,15 +3697,17 @@ function PlayerCore() {
 .hp-table th,.hp-table td{padding:.35em .6em;text-align:left;vertical-align:middle;overflow:hidden}
 .hp-mode-edit .hp-video,.hp-mode-edit .hp-iframe,.hp-mode-edit .hp-model,.hp-mode-thumb *{pointer-events:none}
 .hp-modelbox{overflow:hidden}.hp-el[data-model3d]{cursor:grab}.hp-el[data-model3d]:active{cursor:grabbing}
-.hp-pres{position:fixed;inset:0;background:#000;z-index:9000;user-select:none;font-family:'Noto Sans KR',sans-serif}
+.hp-pres{position:fixed;inset:0;background:#000;z-index:9000;user-select:none;font-family:'Noto Sans KR',sans-serif;touch-action:pan-y pinch-zoom;-webkit-touch-callout:none}
+html:has(.hp-pres),body:has(.hp-pres){overscroll-behavior:none}
 .hp-viewport{position:absolute;inset:0;overflow:hidden}
 .hp-frame{position:absolute;left:0;top:0;transform-origin:0 0}
 .hp-frame.hp-black{background:#000}
 .hp-layer{position:absolute;left:0;top:0}
 .hp-blank{position:absolute;inset:0;display:none;z-index:5}
 .hp-blank.on{display:block}
-.hp-controls{position:absolute;left:50%;bottom:18px;transform:translateX(-50%) translateY(20px);display:flex;align-items:center;gap:6px;padding:8px 12px 12px;background:rgba(20,22,30,.82);backdrop-filter:blur(8px);border-radius:14px;color:#fff;opacity:0;transition:.25s;z-index:10;font-size:13px;white-space:nowrap}
-.hp-show-ui .hp-controls,.hp-controls:hover{opacity:1;transform:translateX(-50%)}
+.hp-controls{position:absolute;left:50%;bottom:18px;transform:translateX(-50%) translateY(20px);display:flex;align-items:center;gap:6px;padding:8px 12px 12px;background:rgba(20,22,30,.82);backdrop-filter:blur(8px);border-radius:14px;color:#fff;opacity:0;transition:.25s;z-index:10;font-size:13px;white-space:nowrap;pointer-events:none}
+.hp-show-ui .hp-controls{opacity:1;transform:translateX(-50%);pointer-events:auto}
+@media (hover:hover){.hp-controls:hover{opacity:1;transform:translateX(-50%)}}
 .hp-controls button{background:rgba(255,255,255,.08);color:#fff;border:0;border-radius:8px;padding:6px 10px;font:inherit;cursor:pointer}
 .hp-controls button:hover{background:rgba(255,255,255,.2)}
 .hp-controls button.on{background:#e8590c}
@@ -3713,7 +3742,7 @@ function PlayerCore() {
 .hp-zoom-armed .hp-viewport,.hp-zoom-armed .hp-viewport *{cursor:zoom-in!important}.hp-zoomed .hp-viewport,.hp-zoomed .hp-viewport *{cursor:zoom-out!important}
 .hp-cropbox{position:absolute;pointer-events:none}
 .hp-rec-crop .hp-viewport{bottom:76px}
-.hp-rec-crop .hp-controls{opacity:1!important;transform:translateX(-50%)!important;bottom:12px;display:flex!important}
+.hp-rec-crop .hp-controls{opacity:1!important;transform:translateX(-50%)!important;pointer-events:auto!important;bottom:12px;display:flex!important}
 .hp-recording:not(.hp-rec-crop) .hp-controls,.hp-recording .hp-toast,.hp-recording .hp-notes,.hp-recording .hp-goto,.hp-recording .hp-move,.hp-recording .hp-laser{display:none!important}.hp-recording .hp-viewport,.hp-recording .hp-viewport *{cursor:none!important}
 .hp-looping .hp-controls{display:none}.hp-looping .hp-viewport,.hp-looping .hp-viewport *{cursor:none!important}
 .hp-laser{position:fixed;width:18px;height:18px;margin:-9px 0 0 -9px;border-radius:50%;background:radial-gradient(circle,#ff2a2a 0 35%,rgba(255,40,40,.35) 60%,transparent 70%);pointer-events:none;display:none;z-index:13}
