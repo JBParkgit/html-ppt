@@ -3551,7 +3551,16 @@ function PlayerCore() {
         const rec = new MediaRecorder(recStream, mime ? { mimeType: mime, videoBitsPerSecond: 12e6, audioBitsPerSecond: 192e3 } : undefined);
         const chunks = [];
         rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+        // 녹화 중에 창/탭을 닫거나 새로고침하면 영상이 사라지므로 브라우저 확인 창을 띄운다
+        // (확인 창 문구는 브라우저가 정한다 — 뒤에 보이는 안내로 이유를 알린다)
+        const guard = (e) => {
+          this._toast('● 녹화 중입니다 — 지금 닫으면 영상이 저장되지 않습니다. 먼저 R 키로 녹화를 멈추세요');
+          e.preventDefault();
+          e.returnValue = '';
+        };
+        window.addEventListener('beforeunload', guard);
         rec.onstop = () => {
+          window.removeEventListener('beforeunload', guard);
           stream.getTracks().forEach((t) => t.stop());
           if (mic) mic.getTracks().forEach((t) => t.stop());
           (this._recSrcs || []).forEach((n) => { try { n.disconnect(); } catch (e) { /* ignore */ } });
