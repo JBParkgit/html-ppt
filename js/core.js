@@ -2650,7 +2650,7 @@ function PlayerCore() {
           <button data-a="rec" title="화면 녹화 → 동영상 저장 (R)">● 녹화</button>
           <button data-a="mic" title="녹화할 때 마이크(목소리)도 함께 녹음 — 다음 녹화부터 적용">🎙 마이크</button>
           <button data-a="bgm" title="배경음악 켜기/끄기 (M)" hidden>🎵 음악</button>
-          <button data-a="pv" title="발표자 보기 창 (P) — 현재·다음 슬라이드, 노트, 타이머">🖥 발표자 보기</button>
+          <button data-a="pv" title="발표자 보기 켜기/끄기 (P) — 현재·다음 슬라이드, 노트, 타이머">🖥 발표자 보기</button>
           <button data-a="notes" title="발표자 노트 (N)">노트</button>
           <button data-a="laser" title="레이저 포인터 (L)">레이저</button>
           <button data-a="ov" title="전체 보기 (G) — 모든 슬라이드를 한눈에 보고 골라서 이동">▦ 전체</button>
@@ -2683,7 +2683,7 @@ function PlayerCore() {
         else if (a === 'rec') this.toggleRecord();
         else if (a === 'mic') this.toggleRecMic();
         else if (a === 'notes') this.toggleNotes();
-        else if (a === 'pv') this.openPresenterView();
+        else if (a === 'pv') this.togglePresenterView();
         else if (a === 'bgm') this.toggleMusic();
         else if (a === 'laser') this.toggleLaser();
         else if (a === 'zoom') this.toggleZoom();
@@ -2793,6 +2793,21 @@ function PlayerCore() {
     }
 
     /* ---------- 발표자 보기 (별도 창) ---------- */
+    // P 키·버튼: 열려 있으면 닫고, 닫혀 있으면 연다
+    togglePresenterView() {
+      if (this.pv && !this.pv.closed) this.closePresenterView();
+      else this.openPresenterView();
+    }
+
+    closePresenterView() {
+      const w = this.pv;
+      this.pv = null;
+      if (w && !w.closed) w.close();
+      this._updateUI();
+      this._toast('발표자 보기를 껐습니다 — P 키로 다시 켤 수 있습니다');
+      try { window.focus(); } catch (e) { /* ignore */ }
+    }
+
     openPresenterView() {
       if (this.pv && !this.pv.closed) { this.pv.focus(); return; }
       const sc = this._pvScreen; // 서브 모니터로 발표 중이면 원래 모니터를 가득 채운다
@@ -2824,7 +2839,7 @@ function PlayerCore() {
           </main>
           <footer class="pv-bottom">
             <button data-a="prev">◀ 이전</button><button data-a="next" class="primary">다음 ▶</button>
-            <button data-a="black" title="B">검은 화면</button><button data-a="end">발표 종료</button>
+            <button data-a="black" title="B">검은 화면</button><button data-a="pvclose" title="발표자 보기 끄기 (P) — 발표는 계속됩니다">발표자 보기 끄기</button><button data-a="end">발표 종료</button>
             <div class="pv-strip"></div>
           </footer>
         </div>`;
@@ -2839,6 +2854,7 @@ function PlayerCore() {
           else if (a === 'prev') this.prev();
           else if (a === 'black') this._blank('#000');
           else if (a === 'end') this.exit();
+          else if (a === 'pvclose') this.closePresenterView();
           else if (a === 'music') this.toggleMusic();
           else if (a === 'reset') { this.startedAt = Date.now(); this._tick(); }
           else if (a === 'fplus' || a === 'fminus') {
@@ -2853,10 +2869,11 @@ function PlayerCore() {
       });
       d.addEventListener('keydown', (e) => this._onKey(e));
       w.addEventListener('resize', () => this._pvRender(true));
-      w.addEventListener('beforeunload', () => { this.pv = null; });
+      w.addEventListener('beforeunload', () => { if (this.pv === w) { this.pv = null; try { this._updateUI(); } catch (e) { /* ignore */ } } });
       this._pvStrip();
       this._pvRender(true);
       this._tick();
+      this._updateUI();
     }
 
     _pvView(container, slide, step) {
@@ -3627,7 +3644,7 @@ function PlayerCore() {
       else if (k === 'b' || k === 'B' || k === '.') this._blank('#000');
       else if (k === 'w' || k === 'W' || k === ',') this._blank('#fff');
       else if (k === 'n' || k === 'N') this.toggleNotes();
-      else if (k === 'p' || k === 'P') this.openPresenterView();
+      else if (k === 'p' || k === 'P') this.togglePresenterView();
       else if (k === 'm' || k === 'M') this.toggleMusic();
       else if (k === 'l' || k === 'L') this.toggleLaser();
       else if (k === 'a' || k === 'A') this.toggleAuto();
