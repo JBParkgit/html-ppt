@@ -18,7 +18,13 @@
  *      GET  /api/media            { ids: [...] }       편집기가 브라우저(IndexedDB)에 넣은 미디어의 백업 목록
  *      PUT  /api/media/<id>       (파일 내용)            → decks/media/<id>.<확장자> 로 백업
  *      GET  /api/media/<id>       백업된 파일 (다른 브라우저에서 열 때 복원용)
- *  덱은 decks/live.hppt.json 에 저장된다.
+ *  편집기 창마다 다른 발표를 열 수 있다 — 위의 state·deck·command·selection 에 ?doc=<id> 를 붙이면 그 문서, 없으면 기본 문서(main).
+ *      GET  /api/docs             { docs: [{ id, title, slides, path, online, unsaved, focusedAt, … }] }  열려 있거나 이어서 작업할 문서
+ *      POST /api/docs             { path? } → { id, existing, resumed }   새 문서 자리 만들기 (path: 그 창에서 열 발표 파일)
+ *      DELETE /api/docs?doc=<id>  문서 자리 버리기 (기본 문서는 버릴 수 없다)
+ *      POST /api/docs/meta?doc=   { path?, sig? }   이어진 발표 파일 · 마지막으로 저장한 시점의 지문
+ *      POST /api/docs/bye?doc=    { source }        편집기 창이 닫힘
+ *  기본 문서는 decks/live.hppt.json, 나머지는 decks/live/<id>.hppt.json 에 저장된다.
  */
 const http = require('http');
 const fs = require('fs');
@@ -82,26 +88,86 @@ const TYPES = {
   '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.m4a': 'audio/mp4', '.glb': 'model/gltf-binary', '.gltf': 'model/gltf+json', '.woff2': 'font/woff2', '.woff': 'font/woff', '.ttf': 'font/ttf',
 };
 
-let state = { rev: 0, source: '', deck: null, cmdSeq: 0, cmd: null, updatedAt: null, selection: null, editorSeenAt: 0 };
-const EDITOR_ONLINE_MS = 5000; // 편집기는 1.2초마다 폴링한다
-try {
-  const saved = JSON.parse(fs.readFileSync(DECK_FILE, 'utf8'));
-  state.deck = saved.deck || null;
-  state.rev = saved.rev || 1;
-  state.source = saved.source || 'file';
-  state.updatedAt = saved.updatedAt || null;
-} catch (e) { /* 아직 덱 없음 */ }
+/* ---------- 문서(편집기 창마다 하나) ---------- */
+const MAIN = 'main';
+const LIVE_DIR = path.join(DECK_DIR, 'live');
+const DOC_ID = /^[a-z0-9][a-z0-9-]{2,40}$/;
+// 편집기는 1.2초마다 폴링하지만, 뒤에 가려진 창은 브라우저가 1분에 한 번으로 늦춘다. 창을 닫으면 bye 로 바로 알린다.
+const EDITOR_ONLINE_MS = 75000;
+const KEEP_CLEAN_MS = 3 * 86400000; // 저장을 마치고 닫은 문서의 자리는 3일 뒤에 치운다
+const docs = new Map();
+const newState = (id) => ({ id, rev: 0, source: '', deck: null, cmdSeq: 0, cmd: null, updatedAt: null, selection: null, path: '', sig: '', linkSeq: 0, focusedAt: 0, lastSeen: Date.now(), clients: new Map(), writing: false });
+const docFile = (id) => (id === MAIN ? DECK_FILE : path.join(LIVE_DIR, id + '.hppt.json'));
+const online = (st) => { for (const t of st.clients.values()) if (Date.now() - t < EDITOR_ONLINE_MS) return true; return false; };
+function loadDoc(id) {
+  const st = newState(id);
+  try {
+    const saved = JSON.parse(fs.readFileSync(docFile(id), 'utf8'));
+    st.deck = saved.deck || null;
+    st.rev = saved.rev || 1;
+    st.source = saved.source || 'file';
+    st.updatedAt = saved.updatedAt || null;
+    st.path = saved.path || '';
+    st.sig = saved.sig || '';
+    if (id !== MAIN) st.lastSeen = fs.statSync(docFile(id)).mtimeMs;
+  } catch (e) { if (id !== MAIN) return null; /* 기본 문서: 아직 덱 없음 */ }
+  docs.set(id, st);
+  return st;
+}
+loadDoc(MAIN);
+try { fs.readdirSync(LIVE_DIR).forEach((n) => { const m = /^(.+)\.hppt\.json$/.exec(n); if (m && DOC_ID.test(m[1]) && m[1] !== MAIN) loadDoc(m[1]); }); } catch (e) { /* 아직 없음 */ }
+
+// 편집기(js/library.js)의 발표 지문과 같은 계산
+const sigOf = (deck) => { const s = JSON.stringify(deck); let x = 5381; for (let i = 0; i < s.length; i++) x = ((x << 5) + x + s.charCodeAt(i)) | 0; return s.length + ':' + x; };
+function sameAsFile(st) {
+  if (!st.path || !st.deck) return false;
+  try { const d = JSON.parse(fs.readFileSync(path.join(DECK_DIR, st.path), 'utf8')); return JSON.stringify(d.deck || d) === JSON.stringify(st.deck); } catch (e) { return false; }
+}
+// 이어졌다고 적힌 파일이 정말 이 발표인가 — 그 자리에서 덱이 통째로 바뀌었으면(Claude 의 put 등) 아니다
+function ofFile(st) {
+  if (!st.path) return false;
+  if (!st.deck) return true; // 이제 막 그 파일을 열려는 창
+  try {
+    const d = JSON.parse(fs.readFileSync(path.join(DECK_DIR, st.path), 'utf8'));
+    const ids = new Set((d.deck || d).slides.map((s) => s.id));
+    return st.deck.slides.some((s) => ids.has(s.id));
+  } catch (e) { return false; }
+}
+// 파일에 저장하지 않은 수정이 있는가
+function unsaved(st) {
+  if (!st.deck) return false;
+  if (st.sig && st.sig === sigOf(st.deck)) return false;
+  return !sameAsFile(st);
+}
+function dropDoc(id) {
+  docs.delete(id);
+  try { fs.unlinkSync(docFile(id)); } catch (e) { /* 없음 */ }
+}
+function purgeDocs() {
+  for (const st of [...docs.values()]) {
+    if (st.id === MAIN || online(st) || Date.now() - st.lastSeen < KEEP_CLEAN_MS || unsaved(st)) continue;
+    dropDoc(st.id);
+  }
+}
+const docInfo = (st) => ({ id: st.id, title: (st.deck && st.deck.title) || '', slides: st.deck ? st.deck.slides.length : 0, rev: st.rev, path: ofFile(st) ? st.path : '', online: online(st), unsaved: unsaved(st), focusedAt: st.focusedAt, updatedAt: st.updatedAt });
+const normRel = (p) => String(p || '').replace(/\\/g, '/').replace(/^\/+/, '');
+// 쿼리의 ?doc= 이 가리키는 문서. 없는 문서면 null
+function docOf(url) {
+  const id = url.searchParams.get('doc') || MAIN;
+  return docs.get(id) || null;
+}
 
 // 다른 프로그램(예: Claude 가 파일을 직접 수정)이 파일을 바꾸면 다시 읽음
-let writing = false;
-function watchFile() {
+function watchDir(dir, idOf) {
   try {
-    fs.mkdirSync(DECK_DIR, { recursive: true });
-    fs.watch(DECK_DIR, (ev, name) => {
-      if (writing || name !== 'live.hppt.json') return;
+    fs.mkdirSync(dir, { recursive: true });
+    fs.watch(dir, (ev, name) => {
+      const id = idOf(String(name || ''));
+      const state = id && docs.get(id);
+      if (!state || state.writing) return;
       setTimeout(() => {
         try {
-          const saved = JSON.parse(fs.readFileSync(DECK_FILE, 'utf8'));
+          const saved = JSON.parse(fs.readFileSync(docFile(id), 'utf8'));
           const deck = saved.deck || saved;
           if (!deck || !Array.isArray(deck.slides)) return;
           if (JSON.stringify(deck) === JSON.stringify(state.deck)) return;
@@ -109,22 +175,27 @@ function watchFile() {
           state.rev += 1;
           state.source = saved.source || 'file';
           state.updatedAt = new Date().toISOString();
-          console.log(`[deck] file changed -> rev ${state.rev}`);
+          console.log(`[deck:${id}] file changed -> rev ${state.rev}`);
         } catch (e) { /* 쓰는 중일 수 있음 */ }
       }, 120);
     });
   } catch (e) { /* watch 미지원 */ }
 }
+function watchFile() {
+  watchDir(DECK_DIR, (n) => (n === 'live.hppt.json' ? MAIN : null));
+  watchDir(LIVE_DIR, (n) => { const m = /^(.+)\.hppt\.json$/.exec(n); return m && m[1]; });
+}
 
-function persist() {
-  writing = true;
+function persist(state) {
+  if (!state.deck) return; // 아직 발표를 열지 않은 자리
+  state.writing = true;
   try {
-    fs.mkdirSync(DECK_DIR, { recursive: true });
-    const tmp = DECK_FILE + '.tmp';
-    fs.writeFileSync(tmp, JSON.stringify({ format: 'html-presentation-studio', rev: state.rev, source: state.source, updatedAt: state.updatedAt, deck: state.deck }, null, 1));
-    fs.renameSync(tmp, DECK_FILE);
+    const file = docFile(state.id);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file + '.tmp', JSON.stringify({ format: 'html-presentation-studio', rev: state.rev, source: state.source, updatedAt: state.updatedAt, path: state.path, sig: state.sig, deck: state.deck }, null, 1));
+    fs.renameSync(file + '.tmp', file);
   } finally {
-    setTimeout(() => { writing = false; }, 300);
+    setTimeout(() => { state.writing = false; }, 300);
   }
 }
 
@@ -164,12 +235,67 @@ function readBody(req, limit) {
 
 async function api(req, res, url) {
   const p = url.pathname;
+  if (p === '/api/docs' && req.method === 'GET') {
+    purgeDocs();
+    return send(res, 200, { docs: [...docs.values()].filter((st) => st.deck || online(st)).map(docInfo) });
+  }
+  if (p === '/api/docs' && req.method === 'POST') {
+    let data;
+    try { data = JSON.parse((await readBody(req, 1024 * 64)) || '{}'); } catch (e) { return send(res, 400, { error: 'invalid json' }); }
+    const rel = normRel(data.path);
+    if (rel) {
+      const file = path.normalize(path.join(DECK_DIR, rel));
+      if (!file.startsWith(DECK_DIR + path.sep) || !fs.existsSync(file)) return send(res, 404, { error: '발표 파일이 없습니다: ' + rel });
+      // 같은 파일이 이미 열려 있으면 그 창을, 저장하지 않고 닫은 작업이 있으면 그 작업을 쓴다
+      const same = [...docs.values()].filter((st) => st.path === rel && ofFile(st));
+      const cur = same.find(online) || same.find(unsaved) || same.find((st) => st.deck && sameAsFile(st));
+      if (cur) return send(res, 200, { id: cur.id, existing: online(cur), resumed: !online(cur) && unsaved(cur) });
+    }
+    let id;
+    do id = 'd' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5); while (docs.has(id));
+    const st = newState(id);
+    st.path = rel;
+    docs.set(id, st);
+    return send(res, 200, { id, existing: false, resumed: false });
+  }
+  // 서버가 자리를 잃은 문서(오래 잠든 창 등)를 편집기가 다시 올릴 때
+  const wanted = url.searchParams.get('doc');
+  if (p === '/api/deck' && req.method === 'PUT' && wanted && !docs.has(wanted) && url.searchParams.has('create') && DOC_ID.test(wanted)) docs.set(wanted, newState(wanted));
+  const state = docOf(url);
+  if (!state && /^\/api\/(state|deck|selection|command|docs(\/.*)?)$/.test(p)) return send(res, 404, { error: 'no doc', doc: wanted });
+  if (p === '/api/docs' && req.method === 'DELETE') {
+    if (state.id === MAIN) return send(res, 400, { error: '기본 문서는 버릴 수 없습니다' });
+    if (online(state)) return send(res, 409, { error: '다른 창에서 열려 있는 발표입니다' });
+    dropDoc(state.id);
+    return send(res, 200, { ok: true });
+  }
+  if (p === '/api/docs/meta' && req.method === 'POST') {
+    let data;
+    try { data = JSON.parse(await readBody(req, 1024 * 64)); } catch (e) { return send(res, 400, { error: 'invalid json' }); }
+    const before = state.path + '|' + state.sig;
+    if (data.path != null) state.path = normRel(data.path);
+    if (data.sig != null) state.sig = String(data.sig);
+    if (data.relink) state.linkSeq += 1; // Claude 가 연결을 바꿨다 → 편집기가 따라 바꾼다
+    if (before !== state.path + '|' + state.sig) persist(state);
+    return send(res, 200, { ok: true });
+  }
+  if (p === '/api/docs/bye' && req.method === 'POST') {
+    let data = {};
+    try { data = JSON.parse(await readBody(req, 1024 * 64)); } catch (e) { /* 무시 */ }
+    state.clients.delete(String(data.source || ''));
+    state.lastSeen = Date.now();
+    return send(res, 200, { ok: true });
+  }
   if (p === '/api/state' && req.method === 'GET') {
-    if (url.searchParams.has('editor')) state.editorSeenAt = Date.now();
-    return send(res, 200, { rev: state.rev, source: state.source, cmdSeq: state.cmdSeq, cmd: state.cmd, updatedAt: state.updatedAt, slides: state.deck ? state.deck.slides.length : 0, hasSelection: !!state.selection });
+    if (url.searchParams.has('editor')) {
+      state.lastSeen = Date.now();
+      state.clients.set(url.searchParams.get('editor') || '1', Date.now());
+      if (url.searchParams.has('focus')) state.focusedAt = Date.now();
+    }
+    return send(res, 200, { doc: state.id, path: state.path, sig: state.sig, linkSeq: state.linkSeq, rev: state.rev, source: state.source, cmdSeq: state.cmdSeq, cmd: state.cmd, updatedAt: state.updatedAt, slides: state.deck ? state.deck.slides.length : 0, hasSelection: !!state.selection });
   }
   if (p === '/api/selection' && req.method === 'GET') {
-    return send(res, 200, { selection: state.selection, editorOnline: Date.now() - state.editorSeenAt < EDITOR_ONLINE_MS });
+    return send(res, 200, { doc: state.id, title: (state.deck && state.deck.title) || '', path: ofFile(state) ? state.path : '', selection: state.selection, editorOnline: online(state) });
   }
   if (p === '/api/selection' && req.method === 'POST') {
     let data;
@@ -189,8 +315,8 @@ async function api(req, res, url) {
     state.rev += 1;
     state.source = String(data.source || 'unknown');
     state.updatedAt = new Date().toISOString();
-    persist();
-    console.log(`[deck] rev ${state.rev} <- ${state.source} (${state.deck.slides.length} slides)`);
+    persist(state);
+    console.log(`[deck:${state.id}] rev ${state.rev} <- ${state.source} (${state.deck.slides.length} slides)`);
     return send(res, 200, { rev: state.rev });
   }
   if (p === '/api/command' && req.method === 'POST') {
@@ -199,7 +325,7 @@ async function api(req, res, url) {
     if (!data.cmd || !data.cmd.type) return send(res, 400, { error: 'cmd.type required' });
     state.cmdSeq += 1;
     state.cmd = Object.assign({}, data.cmd, { at: Date.now() });
-    console.log(`[cmd] #${state.cmdSeq} ${JSON.stringify(data.cmd)}`);
+    console.log(`[cmd:${state.id}] #${state.cmdSeq} ${JSON.stringify(data.cmd)}`);
     return send(res, 200, { cmdSeq: state.cmdSeq });
   }
   if (p === '/api/decks' && req.method === 'GET') {
@@ -211,7 +337,7 @@ async function api(req, res, url) {
       for (const d of ents) {
         if (d.name.startsWith('.')) continue;
         const full = path.join(dir, d.name);
-        if (d.isDirectory()) { if (depth < 3 && d.name !== 'media' && d.name !== 'renders') walk(full, depth + 1); continue; }
+        if (d.isDirectory()) { if (depth < 3 && full !== LIVE_DIR && d.name !== 'media' && d.name !== 'renders') walk(full, depth + 1); continue; }
         if (!/\.json$/i.test(d.name) || d.name.endsWith('.tmp')) continue;
         if (depth === 0 && d.name === 'library.json') continue; // 내 발표의 정리 정보는 발표 파일이 아니다
         try { const st = fs.statSync(full); files.push({ path: path.relative(DECK_DIR, full).split(path.sep).join('/'), size: st.size, mtime: st.mtimeMs }); } catch (e) { /* 무시 */ }
@@ -243,7 +369,7 @@ async function api(req, res, url) {
     const rel = String(url.searchParams.get('path') || '').replace(/\\/g, '/');
     const file = path.normalize(path.join(DECK_DIR, rel));
     const inside = file.startsWith(DECK_DIR + path.sep) && !rel.split('/').some((s) => !s || s.startsWith('.'));
-    if (!inside || !/\.json$/i.test(rel) || ['live.hppt.json', 'library.json'].includes(rel) || file.startsWith(MEDIA_DIR + path.sep)) return send(res, 400, { error: '쓸 수 없는 경로입니다: ' + rel });
+    if (!inside || !/\.json$/i.test(rel) || ['live.hppt.json', 'library.json'].includes(rel) || file.startsWith(MEDIA_DIR + path.sep) || file.startsWith(LIVE_DIR + path.sep)) return send(res, 400, { error: '쓸 수 없는 경로입니다: ' + rel });
     if (req.method === 'DELETE') {
       if (!fs.existsSync(file)) return send(res, 404, { error: 'not found' });
       let own = null;

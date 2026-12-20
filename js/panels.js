@@ -312,13 +312,14 @@ const Panels = (() => {
           h('div', { class: 'thumb-tools' },
             h('button', { title: '복제', onclick: (e) => { e.stopPropagation(); App.duplicateSlide(i); } }, '⧉'),
             h('button', { title: '삭제', onclick: (e) => { e.stopPropagation(); App.deleteSlide(i); } }, '✕')));
-        it.addEventListener('click', () => { if (Editor.editing) Editor.commitEdit(); Store.goto(i); });
-        it.addEventListener('contextmenu', (e) => { e.preventDefault(); Store.goto(i); App.slideMenu(e, i); });
+        it.addEventListener('click', (e) => App.clickSlide(i, e));
+        it.addEventListener('contextmenu', (e) => { e.preventDefault(); if (!App.isPicked(s.id)) App.clickSlide(i); else Store.goto(i); App.slideMenu(e, i); });
         listEl.appendChild(it);
       });
     }
     listEl.querySelectorAll('.thumb').forEach((it, i) => {
       it.classList.toggle('on', i === Store.cur);
+      it.classList.toggle('picked', App.isPicked(deck.slides[i].id));
       it.dataset.idx = i;
       it.querySelector('.thumb-num').firstChild.textContent = String(i + 1);
       const s = deck.slides[i];

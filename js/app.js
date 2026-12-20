@@ -157,9 +157,26 @@ const App = (() => {
   function updateStatus() {
     const d = Store.deck;
     $('#status-left').textContent = `슬라이드 ${Store.cur + 1} / ${d.slides.length}  ·  ${d.width}×${d.height} (${d.aspect})  ·  요소 ${Store.slide().elements.length}개` + (Store.sel.length ? `  ·  ${Store.sel.length}개 선택` : '');
+    document.title = (d.title ? d.title + ' — ' : '') + 'HTML 프레젠테이션 스튜디오';
     $('#btn-undo').disabled = !Store.canUndo();
     $('#btn-redo').disabled = !Store.canRedo();
   }
+
+  // 다른 편집기 창(과 이어서 작업할 문서)에서 쓰는 미디어는 남긴다
+  A.cleanMedia = async function () {
+    const keep = Store.allMediaSrcs().concat(MusicBox.srcs());
+    if (Live.on) {
+      try {
+        for (const d of await Doc.list()) {
+          if (d.id === Doc.id) continue;
+          const r = await fetch(Doc.q('/api/deck', d.id), { cache: 'no-store' });
+          if (!r.ok) throw new Error('HTTP ' + r.status);
+          keep.push(...((await r.text()).match(/idb:[A-Za-z0-9_-]+/g) || []));
+        }
+      } catch (e) { UI.toast('다른 창에서 쓰는 미디어를 확인하지 못해 정리하지 않았습니다: ' + e.message, 'error'); return; }
+    }
+    UI.toast(`미디어 ${await Media.clearUnused(keep)}개를 정리했습니다`);
+  };
 
   /* ---------------- 노트 ---------------- */
   function bindNotes() {
@@ -177,6 +194,7 @@ const App = (() => {
     const on = (sel, fn) => { const e = $(sel); if (e) e.addEventListener('click', fn); };
     on('#btn-file', (e) => UI.menu(e.currentTarget, [
       ['📄 새 프레젠테이션', () => A.newDeck(), ''],
+      ['🪟 새 창에서 새 프레젠테이션', () => Doc.openNew(), ''],
       ['📂 열기…', () => A.pickProject(), 'Ctrl+O'],
       ['📚 내 발표 (보관함)', () => Library.open(), 'Ctrl+Shift+O'],
       ['💾 파일로 저장', () => IO.saveProject(), 'Ctrl+S'],
@@ -187,7 +205,7 @@ const App = (() => {
       ['🎬 동영상으로 만들기', () => A.makeVideo(), ''],
       '-',
       ['✨ 예제 프레젠테이션 불러오기', async () => { if (!(await Library.confirmLeave('예제를 불러오면'))) return; if (confirm('현재 문서를 예제로 바꿀까요? (Ctrl+Z 로 되돌리기 가능)')) { Panels.invalidateThumbs(); Store.setDeck(demoDeck()); Library.unlink(); Library.markSaved(); $('#doc-title').value = Store.deck.title; } }, ''],
-      ['🧹 사용하지 않는 미디어 정리', async () => { const n = await Media.clearUnused(Store.allMediaSrcs().concat(MusicBox.srcs())); UI.toast(`미디어 ${n}개를 정리했습니다`); }, ''],
+      ['🧹 사용하지 않는 미디어 정리', () => A.cleanMedia(), ''],
       ['⌨ 단축키 도움말', () => A.help(), 'F1'],
     ]));
     on('#btn-new-slide', (e) => A.layoutPicker(e.currentTarget));
@@ -338,6 +356,7 @@ const App = (() => {
     const fmtSize = (n) => (n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB');
     let close;
     const open = async (f) => {
+      if (!(await Library.canOpenHere(f.path))) return;
       try {
         const url = '/decks/' + f.path.split('/').map(encodeURIComponent).join('/');
         const r = await fetch(url, { cache: 'no-store' });
@@ -359,9 +378,11 @@ const App = (() => {
         if (!files.length) return;
         shown += files.length;
         box.appendChild(h('div', { class: 'deck-open-dir' }, '📁 ' + (dir ? 'decks/' + dir : 'decks')));
-        files.forEach((f) => box.appendChild(h('button', { class: 'deck-open-file', title: 'decks/' + f.path, onclick: () => open(f) },
-          h('span', null, '📄 ' + f.path.slice(f.path.lastIndexOf('/') + 1)),
-          h('small', null, fmtDate(f.mtime) + ' · ' + fmtSize(f.size)))));
+        files.forEach((f) => box.appendChild(h('div', { class: 'deck-open-row' },
+          h('button', { class: 'deck-open-file', title: 'decks/' + f.path, onclick: () => open(f) },
+            h('span', null, '📄 ' + f.path.slice(f.path.lastIndexOf('/') + 1)),
+            h('small', null, fmtDate(f.mtime) + ' · ' + fmtSize(f.size))),
+          h('button', { class: 'p-btn', title: '새 편집기 창에서 열기', onclick: () => { close(); Doc.openFile(f.path).catch((e) => UI.toast(e.message, 'error')); } }, '🪟 새 창'))));
       });
       if (!shown) box.appendChild(h('div', { class: 'deck-open-empty' }, q ? '찾는 파일이 없습니다' : 'decks 폴더에 덱 파일이 없습니다'));
     };
@@ -1393,13 +1414,36 @@ const App = (() => {
     if (!warnBrokenMorphs(before, '체인을 옮겨서')) UI.toast(`🔀 모핑 체인 ${block.length}장을 #${at + 1}–#${at + block.length} 위치로 옮겼습니다`);
   };
 
+  // 메뉴의 복사·잘라내기·붙여넣기도 단축키처럼 시스템 클립보드를 거친다 (copy 이벤트 → onCopy)
+  A.menuCopy = function () { return document.execCommand('copy'); };
+  A.menuCut = function () {
+    const slides = !Store.sel.length;
+    if (slides && A.pickedSlides().length >= Store.deck.slides.length) { UI.toast('모든 슬라이드를 잘라낼 수는 없습니다 — 한 장은 남겨 두세요', 'warn'); return; }
+    A.menuCopy();
+    if (slides) A.deletePicked(); else A.deleteSel();
+  };
+  A.menuPaste = async function () {
+    let data = clip;
+    try {
+      const txt = await navigator.clipboard.readText();
+      if (txt.startsWith(CLIP)) data = JSON.parse(txt.slice(CLIP.length));
+    } catch (err) { // 브라우저가 클립보드 읽기를 막았다 → 이 창에서 복사한 것만 붙일 수 있다
+      if (!clip) { UI.toast('브라우저가 클립보드 읽기를 막았습니다 — Ctrl+V 를 누르세요', 'warn'); return; }
+    }
+    if (data) A.pasteInternal(data); else UI.toast('복사한 슬라이드나 개체가 없습니다', 'warn');
+  };
   A.slideMenu = function (e, i) {
     const fake = { getBoundingClientRect: () => ({ left: e.clientX, bottom: e.clientY }) };
+    const n = A.pickedSlides().length, many = n > 1 ? ` (${n}장)` : '';
     UI.menu(fake, [
       ['새 슬라이드', () => A.layoutPicker(), 'Ctrl+M'],
+      ['복사' + many, () => A.menuCopy(), 'Ctrl+C'],
+      ['잘라내기' + many, () => A.menuCut(), 'Ctrl+X'],
+      ['붙여넣기', () => A.menuPaste(), 'Ctrl+V'],
+      '-',
       ['복제', () => A.duplicateSlide(i), ''],
       ['🔀 모핑 슬라이드 만들기', () => A.morphSlide(), ''],
-      ['삭제', () => A.deleteSlide(i), ''],
+      ['삭제' + many, () => A.deletePicked(), ''],
       '-',
       ['위로 이동', () => i > 0 && A.moveSlide(i, i - 1), ''],
       ['아래로 이동', () => i < Store.deck.slides.length - 1 && A.moveSlide(i, i + 1), ''],
@@ -1438,27 +1482,209 @@ const App = (() => {
     Store.emit({ content: true });
   };
 
+  /* 복사·붙여넣기 — 시스템 클립보드를 거치므로 편집기 창끼리도 된다 ('HPPT:' + JSON)
+   *  개체:     { elements, anims }            슬라이드: { kind: 'slides', slides, at(원래 번호), theme }
+   *  공통:     doc(문서), w·h(화면 크기). 그림·영상은 같은 브라우저의 저장소나 서버 백업에서 찾는다. */
+  const CLIP = 'HPPT:';
+  const clone = (o) => JSON.parse(JSON.stringify(o));
+  const clipBase = () => ({ doc: Doc.id, w: Store.deck.width, h: Store.deck.height });
   A.copy = function () {
     const els = Store.selected();
     if (!els.length) return false;
     const s = Store.slide();
     const ids = new Set(els.map((e) => e.id));
-    clip = { elements: JSON.parse(JSON.stringify(els)), anims: JSON.parse(JSON.stringify(s.anims.filter((a) => ids.has(a.elId)))), n: 0 };
+    clip = Object.assign(clipBase(), { elements: clone(els), anims: clone(s.anims.filter((a) => ids.has(a.elId))) });
     UI.toast(`${els.length}개 요소를 복사했습니다`);
     return true;
   };
-  A.cut = function () { if (A.copy()) A.deleteSel(); };
+  A.copySlides = function () {
+    const idx = A.pickedSlides();
+    const d = Store.deck;
+    clip = Object.assign(clipBase(), { kind: 'slides', slides: clone(idx.map((i) => d.slides[i])), at: idx.map((i) => i + 1), count: d.slides.length, theme: clone(d.theme || { id: 'classic' }) });
+    UI.toast(`슬라이드 ${idx.length}장을 복사했습니다 — 다른 편집기 창에도 붙여넣을 수 있습니다`);
+    return true;
+  };
+  // 크기가 다른 화면으로 옮길 때: 비율을 지키며 줄이거나 늘려 가운데에 맞춘다. 화면을 꽉 채우던 개체는 새 화면도 꽉 채운다.
+  function fitElements(els, from, to) {
+    if (!from.w || !from.h || (from.w === to.w && from.h === to.h)) return;
+    const k = Math.min(to.w / from.w, to.h / from.h), ox = (to.w - from.w * k) / 2, oy = (to.h - from.h * k) / 2;
+    els.forEach((e) => {
+      if (!e.rotation && e.x <= 0 && e.y <= 0 && e.x + e.w >= from.w && e.y + e.h >= from.h) { e.x = 0; e.y = 0; e.w = to.w; e.h = to.h; } else {
+        e.x = Math.round(e.x * k + ox); e.y = Math.round(e.y * k + oy);
+        e.w = Math.round(e.w * k); e.h = Math.round(e.h * k);
+      }
+      ['fontSize', 'radius', 'padding', 'letterSpacing', 'borderWidth', 'strokeWidth', 'lineWidth'].forEach((p) => { if (typeof e[p] === 'number') e[p] = Math.round(e[p] * k * 10) / 10; });
+      if (e.html) e.html = e.html.replace(/(font-size\s*:\s*)([\d.]+)px/gi, (m, a, v) => a + Math.round(v * k * 10) / 10 + 'px');
+    });
+  }
+  // 같은 내용을 이어서 붙일 때마다 조금씩 밀어 놓는다
+  let pasted = { key: '', last: '', n: 0 };
   A.pasteInternal = function (data) {
     const c = data || clip;
+    if (c && c.kind === 'slides') { A.pasteSlides(c); return; }
     if (!c || !c.elements || !c.elements.length) { UI.toast('붙여넣을 내용이 없습니다'); return; }
-    c.n = (c.n || 0) + 1;
     Store.checkpoint();
     const s = Store.slide();
-    const { out, map } = cloneEls(c.elements, 30 * c.n);
+    const key = JSON.stringify(c.elements);
+    const here = s.elements.some((e) => e.id === c.elements[0].id); // 복사한 바로 그 슬라이드
+    pasted = pasted.key === key && s.elements.some((e) => e.id === pasted.last) ? { key, n: pasted.n + 1 } : { key, n: here ? 1 : 0 };
+    const els = clone(c.elements);
+    fitElements(els, c, { w: Store.deck.width, h: Store.deck.height });
+    const { out, map } = cloneEls(els, 30 * pasted.n);
+    out.forEach((e) => { if (e.action && e.action.target && map[e.action.target]) e.action.target = map[e.action.target]; });
+    pasted.last = out[0].id;
     s.elements.push(...out);
     (c.anims || []).forEach((a) => { if (map[a.elId]) s.anims.push(Object.assign({}, a, { id: uid(), elId: map[a.elId] })); });
     Store.sel = out.map((e) => e.id);
     Store.emit({ content: true });
+  };
+
+  /* 붙여넣은 슬라이드를 이 발표의 테마로. 어두운 발표 ↔ 밝은 발표면 직접 지정한 배경·상자도 바꾸고 묻히는 글자색을 고친다.
+     사진·영상 배경 위의 글자는 그 그림에 맞춘 색이므로 밝기가 반대면 건드리지 않는다. 그대로 둔 장수를 돌려준다. */
+  function fitTheme(slides, from, to) {
+    const rgba = (v) => {
+      v = String(v || '').trim();
+      let m = v.match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i);
+      if (m) { const x = m[1].length === 3 ? m[1].replace(/./g, '$&$&') : m[1]; return [0, 2, 4].map((i) => parseInt(x.slice(i, i + 2), 16)).concat(1); }
+      m = v.match(/^rgba?\(\s*([\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)(?:[\s,\/]+([\d.]+))?\s*\)$/i);
+      return m ? [+m[1], +m[2], +m[3], m[4] == null ? 1 : +m[4]] : null;
+    };
+    const lum = (c) => { const f = (x) => { x /= 255; return x <= 0.03928 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4); }; return 0.2126 * f(c[0]) + 0.7152 * f(c[1]) + 0.0722 * f(c[2]); };
+    const contrast = (a, b) => (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+    const gradLum = (v) => { const l = (String(v).match(/#[0-9a-f]{6}\b|#[0-9a-f]{3}\b|rgba?\([^)]*\)/gi) || []).map(rgba).filter(Boolean).map(lum); return l.length ? l.reduce((a, b) => a + b, 0) / l.length : 1; };
+    const bgLum = (bg) => gradLum(bg.type === 'gradient' ? bg.gradient : bg.color);
+    const cover = (e) => e.type === 'shape' && !e.html && e.w * e.h > W * H * 0.95 && e.fill && e.fill !== 'transparent' && (e.opacity == null || e.opacity > 0.5); // 배경 대신 깔아 둔 도형
+    const faceLum = (s) => { const c = s.elements.filter(cover).pop(); return c ? gradLum(c.fill) : bgLum(s.bg || old.bg); };
+    const old = deckTheme({ theme: from }), t = deckTheme({ theme: to });
+    const light = bgLum(t.bg) > 0.35, W = Store.deck.width, H = Store.deck.height;
+    const isPhoto = (s) => /^(image|video)$/.test((s.bg || {}).type) || s.elements.some((e) => /^(image|video)$/.test(e.type) && e.w * e.h > W * H * 0.8);
+    const dark = (s) => (isPhoto(s) ? bgLum(old.bg) : faceLum(s)) <= 0.35;
+    const keep = slides.filter((s) => isPhoto(s) && dark(s) === light);
+    const flip = new Set(slides.filter((s) => !isPhoto(s) && dark(s) === light));
+    const work = slides.filter((s) => !keep.includes(s));
+    applyTheme({ width: W, height: H, theme: clone(from), slides: work }, to.id, null, to.custom ? clone(to.custom) : null);
+    flip.forEach((s) => {
+      const fx = s.bg || {};
+      s.bg = clone(t.bg);
+      Object.keys(fx).forEach((k) => { if (/^fx/.test(k)) s.bg[k] = fx[k]; });
+      const base = bgLum(s.bg);
+      const under = []; // 앞에 그려진 상자들 (뒤에서부터 찾는다)
+      s.elements.forEach((e) => {
+        if (cover(e)) { if ((gradLum(e.fill) <= 0.35) === light) e.fill = 'transparent'; return; }
+        let f = rgba(e.fill);
+        if (f && f[3] > 0 && e.type !== 'path' && e.w * e.h > W * H * 0.01 && (lum(f) <= 0.35) === light && (f[3] < 1 || Math.max(...f.slice(0, 3)) - Math.min(...f.slice(0, 3)) < 60)) {
+          e.fill = light ? 'rgba(255,255,255,0.72)' : 'rgba(0,0,0,0.35)';
+          f = rgba(e.fill);
+        }
+        const cx = e.x + e.w / 2, cy = e.y + e.h / 2;
+        const box = f && f[3] > 0.5 ? { l: lum(f) } : under.filter((u) => { const dx = Math.abs(cx - u.x - u.w / 2) / (u.w / 2 || 1), dy = Math.abs(cy - u.y - u.h / 2) / (u.h / 2 || 1); return u.round ? dx * dx + dy * dy <= 1 : dx <= 1 && dy <= 1; }).pop();
+        const l = box ? box.l : base;
+        if (f && f[3] > 0.5) under.push({ x: e.x, y: e.y, w: e.w, h: e.h, l, round: e.type === 'path' || (e.type === 'shape' && !/^(rect|rounded|pill)$/.test(e.shape)) });
+        if (e.type === 'code') return;
+        const ink = contrast(lum(rgba(t.text) || [0, 0, 0]), l) >= 3 ? t.text : l > 0.35 ? '#1f2430' : '#ffffff';
+        const fix = (v) => { const c = rgba(v); return c && c[3] > 0 && contrast(lum(c), l) < 2.6 ? ink : v; };
+        if (e.color) e.color = fix(e.color);
+        if (e.html) e.html = e.html.replace(/((?:[\s;"'])color\s*:\s*)(#[0-9a-f]{3,6}\b|rgba?\([^)]*\))/gi, (m, a, v) => a + fix(v));
+        if (e.type === 'path' && e.stroke) e.stroke = fix(e.stroke);
+      });
+    });
+    return keep.length;
+  }
+
+  A.pasteSlides = function (c) {
+    if (!Array.isArray(c.slides) || !c.slides.length) { UI.toast('붙여넣을 내용이 없습니다'); return; }
+    if (Editor.editing) Editor.commitEdit();
+    const d = Store.deck, size = { w: d.width, h: d.height };
+    const foreign = c.doc !== Doc.id;
+    const at = chainSafeIndex(d, Store.cur);
+    const before = d.slides[at - 1];
+    const tracks = new Set(((d.bgm && d.bgm.tracks) || []).map((t) => t.id));
+    let lostLinks = 0;
+    const make = () => {
+      lostLinks = 0;
+      return clone(c.slides).map((s) => {
+        s.id = uid();
+        s.elements = s.elements || []; s.anims = s.anims || [];
+        fitElements(s.elements, c, size);
+        const map = {};
+        s.elements.forEach((e) => { const n = uid(); map[e.id] = n; e.mkey = e.mkey || e.id; e.id = n; });
+        s.elements.forEach((e) => {
+          const a = e.action;
+          if (!a) return;
+          if (a.target && map[a.target]) a.target = map[a.target];
+          // "특정 슬라이드로 이동"은 번호로 적혀 있다 — 함께 복사한 슬라이드면 새 번호로
+          if (a.type === 'goto') { const k = (c.at || []).indexOf(+a.slide || 1); if (k >= 0) a.slide = at + k + 1; else if (foreign) lostLinks++; }
+        });
+        s.anims = s.anims.filter((a) => map[a.elId]);
+        s.anims.forEach((a) => { a.id = uid(); a.elId = map[a.elId]; });
+        // 배경음악: 다른 발표에서 왔으면 앞 슬라이드의 곡을 이어 간다
+        if (foreign || (s.music && !tracks.has(s.music))) { if (before && before.music) s.music = before.music; else delete s.music; }
+        return s;
+      });
+    };
+    Store.checkpoint();
+    const added = make();
+    // 앞 장과 이어지지 않게 된 모핑은 페이드로
+    added.forEach((s, k) => { const prev = k ? added[k - 1] : before; if (s.transition && s.transition.type === 'morph' && !(prev && morphPairs(prev, s).size)) s.transition = { type: 'fade', duration: 700 }; });
+    d.slides.splice(at, 0, ...added);
+    Store.cur = at;
+    Store.sel = [];
+    picked = new Set(added.map((s) => s.id));
+    anchorId = added[0].id;
+    Store.emit({ structure: true });
+    const msg = `슬라이드 ${added.length}장을 #${at + 1}${added.length > 1 ? '–#' + (at + added.length) : ''} 에 붙여넣었습니다` + (lostLinks ? ` — "특정 슬라이드로 이동" 버튼 ${lostLinks}개는 이동할 번호를 확인하세요` : '');
+    const same = JSON.stringify(c.theme || null) === JSON.stringify(d.theme || null);
+    if (!foreign || same || !c.theme || !THEMES[c.theme.id]) { UI.toast(msg); return; }
+    UI.notify(msg + '. 원본 서식을 유지했습니다.', [['🎨 이 발표 테마에 맞춤', () => {
+      const ids = new Set(added.map((s) => s.id));
+      const mine = Store.deck.slides.filter((s) => ids.has(s.id));
+      if (!mine.length) { UI.toast('붙여넣은 슬라이드가 이미 없습니다', 'warn'); return; }
+      Store.checkpoint();
+      const t = Store.deck.theme || { id: 'classic' };
+      const kept = fitTheme(mine, c.theme, t);
+      Panels.invalidateThumbs();
+      Store.emit({ structure: true });
+      UI.toast(kept === mine.length ? '사진 배경에 맞춘 글자색이라 그대로 두었습니다' : '이 발표의 색·글꼴·배경으로 바꿨습니다' + (kept ? ` — 사진 배경 ${kept}장은 글자가 묻히지 않게 원본대로 두었습니다` : ''));
+    }]]);
+  };
+
+  /* 슬라이드 여러 장 고르기 (왼쪽 목록: Ctrl = 하나씩, Shift = 이어서) */
+  let picked = new Set(), anchorId = '', listActive = false;
+  A.isPicked = (id) => picked.size > 1 && picked.has(id);
+  // 고른 슬라이드 번호들(0부터). 여러 장을 고르지 않았으면 지금 슬라이드
+  A.pickedSlides = function () {
+    const out = [];
+    Store.deck.slides.forEach((s, i) => { if (picked.has(s.id)) out.push(i); });
+    return out.length && out.includes(Store.cur) ? out : [Store.cur];
+  };
+  A.clickSlide = function (i, e) {
+    if (Editor.editing) Editor.commitEdit();
+    const sl = Store.deck.slides, id = sl[i].id;
+    let go = i;
+    if (e && e.shiftKey) {
+      let a = sl.findIndex((s) => s.id === anchorId);
+      if (a < 0) a = Store.cur;
+      anchorId = sl[a].id;
+      picked = new Set(sl.slice(Math.min(a, i), Math.max(a, i) + 1).map((s) => s.id));
+    } else if (e && (e.ctrlKey || e.metaKey)) {
+      picked = new Set(A.pickedSlides().map((k) => sl[k].id));
+      if (picked.has(id) && picked.size > 1) { picked.delete(id); go = i === Store.cur ? sl.findIndex((s) => picked.has(s.id)) : Store.cur; } else picked.add(id);
+      anchorId = id;
+    } else { picked = new Set([id]); anchorId = id; }
+    Store.goto(go);
+  };
+  A.deletePicked = function () {
+    const d = Store.deck, idx = A.pickedSlides();
+    if (idx.length === 1) { A.deleteSlide(idx[0]); return; }
+    if (idx.length >= d.slides.length) { UI.toast('모든 슬라이드를 지울 수는 없습니다 — 한 장은 남겨 두세요', 'warn'); return; }
+    const before = new Set(brokenMorphs(d)), del = new Set(idx);
+    Store.checkpoint();
+    d.slides = d.slides.filter((_, i) => !del.has(i));
+    Store.cur = Math.min(idx[0], d.slides.length - 1);
+    Store.sel = [];
+    picked = new Set();
+    Store.emit({ structure: true });
+    if (!warnBrokenMorphs(before, '슬라이드를 삭제해서')) UI.toast(`슬라이드 ${idx.length}장을 삭제했습니다 (Ctrl+Z 로 되돌리기)`);
   };
 
   A.arrange = function (dir) {
@@ -1730,6 +1956,7 @@ const App = (() => {
       start: start || 0,
       resolve: Media.resolve,
       editable: true,
+      viewName: 'hp-presenter-view-' + Doc.id,
       autoplay: opts.autoplay,
       loop: opts.loop,
       onEdit: () => {
@@ -1871,6 +2098,7 @@ const App = (() => {
       ['Ctrl+M', '새 슬라이드'],
       ['Ctrl+Z / Ctrl+Y', '실행 취소 / 다시 실행'],
       ['Ctrl+C / X / V', '복사 / 잘라내기 / 붙여넣기 (이미지 붙여넣기 지원)'],
+      ['왼쪽 목록에서 Ctrl+클릭 / Shift+클릭', '슬라이드 여러 장 고르기 → Ctrl+C / X / V 로 복사·이동 (다른 편집기 창에도 붙여넣기)'],
       ['Ctrl+D', '복제'],
       ['Delete', '삭제'],
       ['방향키 (+Shift)', '1px (10px) 이동'],
@@ -2193,19 +2421,21 @@ const App = (() => {
   /* ---------------- 클립보드 ---------------- */
   function bindClipboard() {
     const isTyping = (t) => t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
-    document.addEventListener('copy', (e) => {
-      if (isTyping(e.target) || !Store.sel.length || document.body.classList.contains('presenting')) return;
+    document.addEventListener('pointerdown', (e) => { if (!e.target.closest('.pop-menu')) listActive = !!e.target.closest('#slide-list'); }, true);
+    const onCopy = (cut) => (e) => {
+      if (isTyping(e.target) || document.body.classList.contains('presenting') || document.querySelector('.modal-bg')) return;
+      const g = window.getSelection();
+      if (!Store.sel.length && g && !g.isCollapsed) return; // 화면의 글자를 복사하는 중
+      const slides = !Store.sel.length;
+      if (slides && cut && !listActive) return; // 슬라이드 잘라내기는 왼쪽 목록에서만
+      if (slides && cut && A.pickedSlides().length >= Store.deck.slides.length) { UI.toast('모든 슬라이드를 잘라낼 수는 없습니다 — 한 장은 남겨 두세요', 'warn'); return; }
       e.preventDefault();
-      A.copy();
-      e.clipboardData.setData('text/plain', 'HPPT:' + JSON.stringify(clip));
-    });
-    document.addEventListener('cut', (e) => {
-      if (isTyping(e.target) || !Store.sel.length || document.body.classList.contains('presenting')) return;
-      e.preventDefault();
-      A.copy();
-      e.clipboardData.setData('text/plain', 'HPPT:' + JSON.stringify(clip));
-      A.deleteSel();
-    });
+      if (slides) A.copySlides(); else A.copy();
+      e.clipboardData.setData('text/plain', CLIP + JSON.stringify(clip));
+      if (cut) { if (slides) A.deletePicked(); else A.deleteSel(); }
+    };
+    document.addEventListener('copy', onCopy(false));
+    document.addEventListener('cut', onCopy(true));
     document.addEventListener('paste', (e) => {
       if (isTyping(e.target) || document.body.classList.contains('presenting') || document.querySelector('.modal-bg')) {
         // 인라인 편집 중에는 서식 없는 텍스트로 붙여넣기
@@ -2219,8 +2449,10 @@ const App = (() => {
       if (files.length) { e.preventDefault(); files.forEach((f, i) => A.insertFile(f, null, i)); return; }
       const txt = e.clipboardData.getData('text/plain') || '';
       e.preventDefault();
-      if (txt.startsWith('HPPT:')) {
-        try { const data = JSON.parse(txt.slice(5)); if (clip && JSON.stringify(clip.elements) === JSON.stringify(data.elements)) A.pasteInternal(); else A.pasteInternal(data); } catch (err) { A.pasteInternal(); }
+      if (txt.startsWith(CLIP)) {
+        let data = null;
+        try { data = JSON.parse(txt.slice(CLIP.length)); } catch (err) { /* 잘린 내용 */ }
+        if (data) A.pasteInternal(data); else UI.toast('클립보드의 내용을 읽을 수 없습니다 — 다시 복사해 주세요', 'error');
         return;
       }
       if (/^https?:\/\/\S+$/.test(txt.trim())) { A.insertUrl(txt.trim()); return; }

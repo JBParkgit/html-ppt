@@ -35,6 +35,7 @@ CLI: `node .claude/skills/slide-studio/scripts/deck.mjs <command>` (이하 `deck
 | `start [--open]` | 서버 실행 (+ 편집기 열기) |
 | `status` / `show [n]` / `get [--out f]` | 상태, 요약/상세, 전체 JSON |
 | `selection` | 편집기에서 지금 선택한 슬라이드·개체·글자. 사용자가 "선택한 거", "이거", "이 슬라이드"처럼 말하면 **먼저 실행**해 대상을 확인하고, 나온 요소 id 로 `patch` 한다. "연결 안 됨"이거나, 개체를 가리킨 요청인데 "선택한 개체 없음"이면 추측하지 말고 다시 선택해 달라고 한다 |
+| `docs` / `open <덱 파일>` | 열려 있는 편집기 창 목록(id·제목·파일) / decks 폴더의 덱을 **새 편집기 창**으로 열기 |
 | `catalog [themes\|layouts\|anims\|transitions\|fx\|shapes\|actions\|charts\|fonts\|aspects\|hovers]` | 사용 가능한 값 목록 (확실하지 않으면 먼저 확인) |
 | `build <spec.json> [--append] [--at n]` | 사양으로 덱 생성/추가 |
 | `patch <ops.json\|->` | 부분 수정 (요소/슬라이드/테마/비율/애니메이션) |
@@ -49,9 +50,15 @@ CLI: `node .claude/skills/slide-studio/scripts/deck.mjs <command>` (이하 `deck
 
 `build`/`patch` 후에는 편집기가 바뀐 슬라이드로 자동 이동한다(`--no-goto` 로 끔).
 
+**편집기 창이 여러 개일 때**: 사용자는 발표마다 편집기 창을 따로 띄울 수 있다(주소 `?doc=<id>`, 기본 창은 `main`).
+- 모든 명령에 `--doc <id>`(또는 제목 일부)를 붙여 대상을 고정한다. 선택 정보(훅·`selection`)의 "발표" 줄에 나온 값을 쓰고, 한 작업이 끝날 때까지 같은 값을 쓴다.
+- 창이 여러 개인데 `--doc` 이 없으면 CLI 는 실행하지 않고 목록을 보여 준다. 추측하지 말고 사용자의 요청과 선택 정보로 고른다.
+- 다른 덱을 "편집기로 열어줘" 하면 `put` 으로 지금 덱을 밀어내지 말고 `deck open "<덱 파일>"` 을 쓴다.
+- 저장은 전과 같다: 고친 뒤 `--doc <id> get --out "<그 덱의 파일>"`.
+
 **별도 파일로 작업**: 사용자가 "기존 덱 말고 새로/따로" 만들어 달라고 하면 모든 명령에 `--file "decks/<YYYY-MM-DD>_<덱 제목>/<이름>.hppt.json"` 을 붙인다.
 decks 폴더는 **덱마다 `생성날짜_제목` 하위 폴더**로 정리한다(예: `decks/2026-10-29_창세기 2장 — 본문과 질문으로 읽기/`). 덱 JSON·내보낸 HTML·그 덱의 백업을 같은 폴더에 둔다.
-제목에 Windows 금지 문자(`\ / : * ? " < > |`)가 있으면 빼거나 바꾼다. `decks/live.hppt.json`(실시간 덱)과 `decks/media/`(미디어 백업)는 서버가 쓰므로 decks 바로 아래에 그대로 둔다.
+제목에 Windows 금지 문자(`\ / : * ? " < > |`)가 있으면 빼거나 바꾼다. `decks/live.hppt.json`(실시간 덱), `decks/live/`(새 창으로 연 덱)과 `decks/media/`(미디어 백업)는 서버가 쓰므로 decks 바로 아래에 그대로 둔다.
 실시간 덱과 편집기는 건드리지 않으며, 결과는 편집기의 **파일 ▸ 열기**로 열 수 있다. 전달할 때는 `export "decks/<날짜_제목>/<이름>.html" --file …` 도 함께 만든다.
 실시간 덱을 다른 덱으로 바꾸기 전에는 `get --out` 으로 백업을 남기되, 그 덱의 폴더에 `live-backup-<YYYYMMDD>.hppt.json` 으로 저장한다.
 

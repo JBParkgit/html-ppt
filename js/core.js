@@ -2933,7 +2933,7 @@ function PlayerCore() {
     openPresenterView() {
       if (this.pv && !this.pv.closed) { this.pv.focus(); return; }
       const sc = this._pvScreen; // 서브 모니터로 발표 중이면 원래 모니터를 가득 채운다
-      const w = window.open('', 'hp-presenter-view', sc
+      const w = window.open('', this.o.viewName || 'hp-presenter-view', sc
         ? `popup,left=${sc.availLeft},top=${sc.availTop},width=${sc.availWidth},height=${sc.availHeight}`
         : 'width=1280,height=800');
       if (!w) { this._toast('팝업이 차단되었습니다 — 주소창 오른쪽에서 팝업을 허용하세요 (P 키로 다시 열기)'); return; }

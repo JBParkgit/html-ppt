@@ -899,9 +899,9 @@ const Editor = (() => {
     if (elDom && !Store.sel.includes(elDom.dataset.id)) Store.select([elDom.dataset.id]);
     const has = Store.sel.length > 0;
     const items = has ? [
-      ['잘라내기', 'Ctrl+X', () => App.cut()],
-      ['복사', 'Ctrl+C', () => App.copy()],
-      ['붙여넣기', 'Ctrl+V', () => App.pasteInternal()],
+      ['잘라내기', 'Ctrl+X', () => App.menuCut()],
+      ['복사', 'Ctrl+C', () => App.menuCopy()],
+      ['붙여넣기', 'Ctrl+V', () => App.menuPaste()],
       ['복제', 'Ctrl+D', () => App.duplicate()],
       ['삭제', 'Del', () => App.deleteSel()],
       '-',
@@ -914,7 +914,7 @@ const Editor = (() => {
       ['애니메이션 추가…', '', () => Panels.showTab('anim')],
       [Store.selected()[0] && Store.selected()[0].locked ? '잠금 해제' : '잠금', '', () => App.toggleLock()],
     ] : [
-      ['붙여넣기', 'Ctrl+V', () => App.pasteInternal()],
+      ['붙여넣기', 'Ctrl+V', () => App.menuPaste()],
       ['텍스트 추가', '', () => App.addText()],
       ['이미지 삽입', '', () => App.pickFile('image')],
       ['동영상 삽입', '', () => App.pickFile('video')],

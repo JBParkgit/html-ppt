@@ -19,6 +19,11 @@ const URL_BASE = (process.env.HPPT_URL || 'http://localhost:8080').replace(/\/$/
 // --file <경로> 또는 HPPT_FILE: 실시간 덱 대신 별도 덱 파일을 대상으로 (서버 사용 안 함)
 const FILE_ARG = (() => { const i = process.argv.indexOf('--file'); if (i > 0 && process.argv[i + 1]) { const v = process.argv[i + 1]; process.argv.splice(i, 2); return v; } return process.env.HPPT_FILE || ''; })();
 const SEPARATE = !!FILE_ARG;
+// --doc <id 또는 제목 일부> 또는 HPPT_DOC: 편집기 창이 여러 개일 때 대상 발표 (목록: docs)
+const DOC_ARG = (() => { const i = process.argv.indexOf('--doc'); if (i > 0 && process.argv[i + 1]) { const v = process.argv[i + 1]; process.argv.splice(i, 2); return v; } return process.env.HPPT_DOC || ''; })();
+let DOC = 'main';
+const docUrl = (p) => URL_BASE + p + (DOC === 'main' ? '' : '?doc=' + encodeURIComponent(DOC));
+const editorUrl = (id) => URL_BASE + '/' + (id === 'main' ? 'index.html' : '?doc=' + id);
 const DECK_FILE = SEPARATE ? path.resolve(FILE_ARG) : path.join(ROOT, 'decks', 'live.hppt.json');
 const SOURCE = 'claude-cli';
 
@@ -59,11 +64,41 @@ async function serverUp() {
   } catch (e) { return null; }
 }
 
+async function listDocs() {
+  try {
+    const r = await fetch(URL_BASE + '/api/docs', { signal: AbortSignal.timeout(5000) });
+    return r.ok ? (await r.json()).docs : null; // null: 예전 서버
+  } catch (e) { return null; }
+}
+const docLine = (d) => `  ${d.id}  “${d.title || '제목 없음'}” ${d.slides}장 · ${d.online ? '창 열림' : '창 닫힘'}${d.unsaved ? ' · 저장 안 됨' : ''}${d.path ? ' · decks/' + d.path : ''}`;
+
+// 명령의 대상 문서를 정한다. 창이 여러 개인데 --doc 이 없으면 추측하지 않고 멈춘다(latest 면 마지막으로 만진 창).
+async function pickDoc(latest) {
+  if (SEPARATE) return null;
+  const docs = await listDocs();
+  if (!docs) {
+    if (DOC_ARG && DOC_ARG !== 'main') throw new Error('--doc 을 쓰려면 새 버전 서버가 실행 중이어야 합니다 (start)');
+    return null;
+  }
+  if (DOC_ARG) {
+    const hit = docs.filter((d) => d.id === DOC_ARG);
+    const found = hit.length ? hit : docs.filter((d) => (d.title || '').includes(DOC_ARG));
+    if (found.length !== 1) throw new Error(`--doc "${DOC_ARG}" 에 맞는 발표가 ${found.length ? '여러 개입니다' : '없습니다'}:\n${docs.map(docLine).join('\n')}`);
+    DOC = found[0].id;
+    return docs;
+  }
+  const open = docs.filter((d) => d.online).sort((a, b) => b.focusedAt - a.focusedAt);
+  if (open.length > 1 && !latest) throw new Error(`편집기 창이 ${open.length}개 열려 있습니다. --doc <id> 로 대상을 정하세요:\n${open.map(docLine).join('\n')}`);
+  if (open.length) DOC = open[0].id;
+  return docs;
+}
+
 async function readDeck() {
   if (!SEPARATE) try {
-    const r = await fetch(URL_BASE + '/api/deck', { signal: AbortSignal.timeout(3000) });
+    const r = await fetch(docUrl('/api/deck'), { signal: AbortSignal.timeout(3000) });
     if (r.ok) { const d = await r.json(); return { deck: d.deck, rev: d.rev, via: 'server' }; }
-  } catch (e) { /* 서버 없음 */ }
+    if (DOC !== 'main') throw new Error('gone');
+  } catch (e) { if (DOC !== 'main') throw new Error('이 발표를 서버에서 읽지 못했습니다: ' + DOC); /* 서버 없음 */ }
   if (fs.existsSync(DECK_FILE)) {
     const d = JSON.parse(fs.readFileSync(DECK_FILE, 'utf8'));
     return { deck: d.deck || d, rev: d.rev || 0, via: 'file' };
@@ -73,10 +108,11 @@ async function readDeck() {
 
 async function writeDeck(deck, baseRev) {
   if (!SEPARATE) try {
-    const r = await fetch(URL_BASE + '/api/deck', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ deck, source: SOURCE, baseRev }), signal: AbortSignal.timeout(8000) });
+    const r = await fetch(docUrl('/api/deck'), { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ deck, source: SOURCE, baseRev }), signal: AbortSignal.timeout(8000) });
     if (r.status === 409) { const e = new Error('conflict'); e.conflict = true; throw e; }
     if (r.ok) return { rev: (await r.json()).rev, via: 'server' };
-  } catch (e) { if (e.conflict) throw e; }
+    if (DOC !== 'main') throw new Error('HTTP ' + r.status);
+  } catch (e) { if (e.conflict || DOC !== 'main') throw e; }
   fs.mkdirSync(path.dirname(DECK_FILE), { recursive: true });
   let rev = 1;
   try { rev = (JSON.parse(fs.readFileSync(DECK_FILE, 'utf8')).rev || 0) + 1; } catch (e) { /* new */ }
@@ -101,10 +137,22 @@ async function mutate(fn) {
   throw new Error('편집기와 동시에 수정되어 저장하지 못했습니다. 다시 시도하세요.');
 }
 
+// 발표 파일로 저장했으면 편집기에도 "이 파일에 저장됨"을 알린다. 이미 다른 파일과 바르게 이어져 있으면 연결은 바꾸지 않는다.
+async function linkSaved(file, deck) {
+  const rel = path.relative(path.join(ROOT, 'decks'), file).split(path.sep).join('/');
+  if (rel.startsWith('..') || path.isAbsolute(rel) || !/\.hppt\.json$/i.test(rel) || !rel.includes('/') || rel.startsWith('live/') || /backup|백업/i.test(rel)) return;
+  const d = ((await listDocs()) || []).find((x) => x.id === DOC);
+  if (!d || (d.path && d.path !== rel)) return;
+  const s = JSON.stringify(deck);
+  let x = 5381;
+  for (let i = 0; i < s.length; i++) x = ((x << 5) + x + s.charCodeAt(i)) | 0;
+  try { await fetch(docUrl('/api/docs/meta'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: rel, sig: s.length + ':' + x, relink: true }), signal: AbortSignal.timeout(3000) }); } catch (e) { /* 다음 저장 때 */ }
+}
+
 async function command(cmd) {
   if (SEPARATE) return false;
   try {
-    const r = await fetch(URL_BASE + '/api/command', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ cmd }), signal: AbortSignal.timeout(3000) });
+    const r = await fetch(docUrl('/api/command'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ cmd }), signal: AbortSignal.timeout(3000) });
     return r.ok;
   } catch (e) { return false; }
 }
@@ -554,12 +602,15 @@ function elementLine(e, j) {
 }
 
 // 편집기에서 지금 선택한 것을 사람이 읽을 수 있게 정리한다. 슬라이드는 id 로 찾으므로 순서가 바뀌어도 맞다
-function selectionReport(deck, data) {
+function selectionReport(deck, data, docs) {
   const sel = data.selection;
   if (!sel) return '선택 정보 없음 — 편집기를 열거나 새로고침한 뒤 다시 선택하세요.';
   const lines = [];
   const age = Math.round((Date.now() - sel.at) / 1000);
   lines.push(`편집기: ${data.editorOnline ? '연결됨' : '연결 안 됨 (아래 정보는 오래됐을 수 있음)'} · ${age}초 전 선택`);
+  const others = (docs || []).filter((d) => d.online && d.id !== DOC);
+  if (data.doc) lines.push(`발표: “${data.title || '제목 없음'}” (--doc ${data.doc})${data.path ? ' · decks/' + data.path : ''}`);
+  if (others.length) lines.push(`다른 창 ${others.length}개도 열려 있음 — 모든 deck 명령에 --doc 을 붙일 것:`, ...others.map(docLine));
   const i = deck.slides.findIndex((s) => s.id === sel.slideId);
   if (i < 0) { lines.push('선택했던 슬라이드가 덱에 없습니다.'); return lines.join('\n'); }
   const s = deck.slides[i];
@@ -867,6 +918,9 @@ const HELP = `slide-studio CLI (앱 경로: ${ROOT}, 서버: ${URL_BASE})
 
   start [--open]              로컬 서버 실행(백그라운드). --open 이면 편집기를 브라우저로 엶
   status                      서버/덱 상태
+  docs                        열려 있는 편집기 창과 이어서 작업할 발표 목록 (id · 제목 · 파일)
+  open <deck.hppt.json>       decks 폴더의 발표를 새 편집기 창으로 열기 (열린 발표는 그대로)
+  --doc <id|제목 일부>         편집기 창이 여러 개일 때 대상 발표 (모든 명령). 여러 개인데 없으면 실행하지 않음
   catalog [종류]              themes | layouts | anims | transitions | fx | shapes | actions | charts | codeLangs | music | fonts | aspects | hovers
   show [n]                    덱 요약 / n번 슬라이드 상세(요소 id·좌표·애니메이션)
   selection                   편집기에서 지금 선택한 슬라이드·개체·글자
@@ -889,6 +943,7 @@ async function main() {
   const [cmd, ...rest] = process.argv.slice(2);
   const { pos, flags } = args(rest);
   const X = () => engine();
+  if (['show', 'get', 'build', 'patch', 'put', 'render', 'export', 'goto', 'present', 'stop', 'next', 'prev', 'toast'].includes(cmd)) await pickDoc();
 
   switch (cmd) {
     case undefined: case 'help': case '-h': case '--help':
@@ -909,9 +964,34 @@ async function main() {
 
     case 'status': {
       const st = await serverUp();
+      const docs = await pickDoc(true);
       const cur = await readDeck();
       console.log(st ? `서버: 실행 중 (${URL_BASE}) rev ${st.rev}, 마지막 수정: ${st.source || '-'}` : `서버: 꺼짐 — "node deck.mjs start --open" 으로 실행하세요. (파일 모드로 동작: ${DECK_FILE})`);
+      if (docs && (docs.length > 1 || DOC !== 'main')) console.log(`발표 ${docs.length}개 (아래 요약: ${DOC})\n` + docs.map(docLine).join('\n'));
       console.log(cur.deck ? summary(cur.deck) : '덱 없음 — build 또는 편집기에서 시작하세요.');
+      return;
+    }
+
+    case 'docs': {
+      const docs = await listDocs();
+      console.log(docs ? docs.map(docLine).join('\n') || '발표 없음' : '서버가 꺼져 있거나 예전 버전입니다. (start 먼저)');
+      return;
+    }
+
+    case 'open': {
+      // decks 폴더의 발표 파일을 새 편집기 창으로 연다 (지금 열린 발표는 그대로)
+      if (!pos[0]) throw new Error('열 발표 파일 경로가 필요합니다');
+      const rel = path.relative(path.join(ROOT, 'decks'), path.resolve(pos[0])).split(path.sep).join('/');
+      if (rel.startsWith('..') || path.isAbsolute(rel)) throw new Error('decks 폴더 안의 발표 파일만 열 수 있습니다');
+      const r = await fetch(URL_BASE + '/api/docs', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: rel }), signal: AbortSignal.timeout(5000) }).catch(() => null);
+      if (!r) throw new Error('서버가 꺼져 있습니다. (start 먼저)');
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error || 'HTTP ' + r.status);
+      if (d.existing) { console.log(`이미 열려 있는 발표입니다: --doc ${d.id}`); return; }
+      openUrl(editorUrl(d.id));
+      let up = null;
+      for (let i = 0; i < 40 && !up; i++) { await new Promise((ok) => setTimeout(ok, 500)); up = ((await listDocs()) || []).find((x) => x.id === d.id && x.online && x.slides); }
+      console.log(up ? `✓ 새 편집기 창에서 열었습니다${d.resumed ? ' (저장하지 않고 닫았던 작업을 이어서)' : ''}: “${up.title}” ${up.slides}장 --doc ${d.id}` : `창을 열었지만 아직 연결되지 않았습니다. 브라우저를 확인하세요: ${editorUrl(d.id)}`);
       return;
     }
 
@@ -941,21 +1021,22 @@ async function main() {
     }
 
     case 'selection': {
+      const docs = await pickDoc(true);
       let data;
       try {
-        const r = await fetch(URL_BASE + '/api/selection', { signal: AbortSignal.timeout(3000) });
+        const r = await fetch(docUrl('/api/selection'), { signal: AbortSignal.timeout(3000) });
         if (r.status === 404) { console.log('서버가 이 기능을 모릅니다 — 서버를 다시 시작하고 편집기를 새로고침하세요.'); process.exitCode = 1; return; }
         data = await r.json();
       } catch (e) { console.log('서버가 꺼져 있어 선택을 알 수 없습니다. (start 먼저)'); process.exitCode = 1; return; }
       const cur = await readDeck();
-      console.log(selectionReport(cur.deck, data));
+      console.log(selectionReport(cur.deck, data, docs));
       return;
     }
 
     case 'get': {
       const cur = await readDeck();
       const txt = JSON.stringify(cur.deck, null, 1);
-      if (flags.out) { fs.writeFileSync(path.resolve(flags.out), txt); console.log('저장: ' + path.resolve(flags.out)); } else console.log(txt);
+      if (flags.out) { fs.writeFileSync(path.resolve(flags.out), txt); console.log('저장: ' + path.resolve(flags.out)); if (cur.via === 'server') await linkSaved(path.resolve(flags.out), cur.deck); } else console.log(txt);
       return;
     }
 

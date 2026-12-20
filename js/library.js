@@ -127,8 +127,33 @@ const Library = (() => {
     return out;
   }
   const putFile = (path, text, overwrite) => api('/api/decks/file?path=' + encodeURIComponent(path) + (overwrite ? '&overwrite=1' : ''), { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: text });
-  const linked = () => { try { return localStorage.getItem('hppt.libPath') || ''; } catch (e) { return ''; } };
-  const setLinked = (p) => { try { if (p) localStorage.setItem('hppt.libPath', p); else localStorage.removeItem('hppt.libPath'); } catch (e) { /* ignore */ } };
+  const linked = () => Doc.get('hppt.libPath');
+  const setLinked = (p) => { Doc.set('hppt.libPath', p); Doc.sendMeta(); };
+  // 이어진 파일이 정말 이 발표인지 본다. 이 자리의 덱이 통째로 다른 발표로 바뀌었으면(같은 슬라이드가 한 장도 없으면) 연결을 끊는다
+  // — 엉뚱한 발표 파일에 덮어쓰지 않게. 파일을 읽지 못하면 그대로 둔다.
+  async function checkLink() {
+    const p = linked();
+    if (!p) return;
+    try {
+      const r = await fetch(fileUrl(p), { cache: 'no-store' });
+      if (!r.ok) return;
+      const d = await r.json();
+      const ids = new Set((d.deck || d).slides.map((s) => s.id));
+      if (!Store.deck.slides.some((s) => ids.has(s.id))) setLinked('');
+    } catch (e) { /* 읽을 수 없는 파일 */ }
+  }
+  // 이 발표 파일을 열어 둔 다른 편집기 창 (없으면 null)
+  const openElsewhere = async (path) => { try { return (path && (await Doc.list()).find((d) => d.online && d.path === path && d.id !== Doc.id)) || null; } catch (e) { return null; } };
+  // 이 창에서 열어도 되면 true. 다른 창에서 열려 있으면 그 창으로 가도록 안내하고 false.
+  L.canOpenHere = async function (path) {
+    const other = await openElsewhere(path);
+    if (!other) return true;
+    UI.modal('이미 다른 창에서 열려 있습니다', h('p', null, `“${other.title || baseName(path)}” 은(는) 다른 편집기 창에서 편집 중입니다. 두 창이 같은 파일을 서로 덮어쓰지 않도록 그 창에서 이어서 편집하세요.`), [
+      ['취소', () => true],
+      ['그 창으로 가기', () => { Doc.openWindow(other.id); return true; }, 'primary'],
+    ]);
+    return false;
+  };
   // 새 파일 경로: decks/<오늘 날짜>_<제목>/<제목>.hppt.json (같은 이름이 있으면 -2, -3 …)
   async function freshPath(title, taken) {
     const d = new Date(), z = (n) => String(n).padStart(2, '0'), name = safe(title);
@@ -141,6 +166,7 @@ const Library = (() => {
     if (!(await L.available())) { UI.toast('"내 발표"는 start.bat(로컬 서버)로 실행했을 때 쓸 수 있습니다 — 지금은 파일 ▸ 파일로 저장을 쓰세요', 'warn'); return null; }
     if (typeof Editor !== 'undefined' && Editor.editing) Editor.commitEdit();
     Store.saveNow();
+    await checkLink();
     const files = (await api('/api/decks')).files;
     const taken = new Set(files.map((f) => f.path));
     let path = linked(), overwrite = false;
@@ -153,6 +179,7 @@ const Library = (() => {
       overwrite = window.confirm(`"decks/${path}" 에 덮어쓸까요?\n\n확인 = 이 파일에 덮어쓰기\n취소 = 새 파일로 따로 저장`);
       if (!overwrite) path = '';
     } else path = '';
+    if (path && (await openElsewhere(path)) && !window.confirm(`"decks/${path}" 은(는) 다른 편집기 창에서도 열려 있습니다.\n\n여기서 덮어쓰면 그 창에서 저장한 내용이 사라질 수 있습니다. 그래도 덮어쓸까요?`)) return null;
     if (!path) path = await freshPath(Store.deck.title, taken);
     UI.toast('내 발표에 저장하는 중…');
     try {
@@ -172,25 +199,25 @@ const Library = (() => {
   };
 
   /* ---------- 저장하지 않은 수정 내용 지키기 ----------
-   * 편집기의 자동 저장은 "지금 열려 있는 발표" 한 자리뿐이라, 다른 발표를 열거나 새로 만들면 지금 발표가 그 자리에서 밀려난다.
+   * 편집기의 자동 저장은 창마다 "지금 열려 있는 발표" 한 자리뿐이라, 같은 창에서 다른 발표를 열거나 새로 만들면 지금 발표가 그 자리에서 밀려난다.
    * 마지막으로 파일에 저장하거나 파일에서 연 뒤로 발표가 바뀌었으면, 바꾸기 전에 저장할지 묻는다.
    *  - 저장한 시점의 발표 지문(글자 수 + 해시)을 localStorage('hppt.savedSig') 에 둔다. Claude 가 고친 것도 수정으로 친다.
    *  - 내 발표에서 연 파일의 내용이 지금 발표와 같으면(Claude 가 파일로 저장해 둔 경우) 저장된 것으로 본다. */
   const SIG_KEY = 'hppt.savedSig';
   const sigOf = (deck) => { const s = JSON.stringify(deck); let x = 5381; for (let i = 0; i < s.length; i++) x = ((x << 5) + x + s.charCodeAt(i)) | 0; return s.length + ':' + x; };
-  L.markSaved = function () { try { localStorage.setItem(SIG_KEY, sigOf(Store.deck)); } catch (e) { /* 저장소 막힘 */ } };
+  L.markSaved = function () { Doc.set(SIG_KEY, sigOf(Store.deck)); Doc.sendMeta(); };
   // 지금 발표가 어느 파일과도 이어져 있지 않다고 표시한다 (새로 만들었거나 decks 밖의 파일을 열었을 때)
   L.unlink = function () { setLinked(''); };
   L.linkTo = function (p) { setLinked(p); };
   // 다른 발표로 바꿔도 되면 true. 수정한 내용이 있으면 저장할지 묻고, 취소하면 false.
   L.confirmLeave = async function (doing) {
     if (typeof Editor !== 'undefined' && Editor.editing) Editor.commitEdit();
-    let saved = '';
-    try { saved = localStorage.getItem(SIG_KEY) || ''; } catch (e) { /* 저장소 막힘 */ }
+    const saved = Doc.get(SIG_KEY);
     if (saved && saved === sigOf(Store.deck)) return true;
     // 이어진 파일을 살펴본다: 내용이 같으면 저장된 것이고, 같은 발표(제목이 같음)면 거기에 덮어쓴다
     const online = await L.available();
     let target = '';
+    if (online) await checkLink();
     const lp = linked();
     if (online && lp) {
       try {
@@ -274,7 +301,10 @@ const Library = (() => {
     const titleOf = (f) => f.title || baseName(f.path);
     const go = (type, id) => { nav = { type, id: id || null }; picked.clear(); draw(); };
 
+    let docs = [];
+    const openWin = (f) => Doc.openFile(f.path).catch(fail);
     const openDeck = async (f) => {
+      if (!(await L.canOpenHere(f.path))) return;
       try {
         const r = await fetch(fileUrl(f.path), { cache: 'no-store' });
         if (!r.ok) throw new Error(r.status);
@@ -346,7 +376,7 @@ const Library = (() => {
       };
       const vclose = UI.modal(titleOf(f), h('div', { class: 'lib-viewer' }, stage, h('div', { class: 'lib-vnav' }, h('button', { class: 'p-btn', onclick: () => show(i - 1) }, '◀ 이전'), cap, h('button', { class: 'p-btn', onclick: () => show(i + 1) }, '다음 ▶')), strip, h('p', { class: 'p-hint' }, `decks/${f.path} · ${fmtSize(f.size)} · ${fmtDate(f.mtime)}`)), [
         ['닫기', () => true],
-        ...(meta(f.path).trashedAt ? [] : [['✎ 편집기에서 열기', () => { openDeck(f); return true; }, 'primary']]),
+        ...(meta(f.path).trashedAt ? [] : [['🪟 새 창에서 열기', () => { openWin(f); return true; }], ['✎ 이 창에서 열기', () => { openDeck(f); return true; }, 'primary']]),
       ], { wide: true });
       void vclose;
       try {
@@ -378,7 +408,8 @@ const Library = (() => {
 
     /* --- 카드 / 줄 --- */
     const workMenu = (anchor, f) => popMenu(anchor, [
-      ['✎ 편집기에서 열기', () => openDeck(f), ''],
+      ['✎ 이 창에서 열기', () => openDeck(f), ''],
+      ['🪟 새 창에서 열기', () => openWin(f), ''],
       ['🔍 크게 보기', () => view(f), ''],
       '-',
       [meta(f.path).starred ? '☆ 별표 해제' : '★ 별표', () => star([f.path], !meta(f.path).starred).catch(fail), ''],
@@ -409,14 +440,14 @@ const Library = (() => {
     const subText = (f) => `${f.slides ? f.slides + '장 · ' : ''}${fmtDate(f.mtime)}`;
     function card(f, trashed) {
       const more = h('button', { class: 'lib-more', title: '더 보기', onclick: (e) => { e.stopPropagation(); (trashed ? trashMenu : workMenu)(more, f); } }, '⋯');
-      const thumb = h('button', { class: 'lib-thumb', title: trashed ? '크게 보기' : '크게 보기 (두 번 누르면 편집기에서 열기)', onclick: () => view(f), ondblclick: () => { if (!trashed) openDeck(f); } }, h('span', { class: 'lib-ph' }, '…'), linked() === f.path ? h('span', { class: 'lib-now' }, '편집 중') : null, isBackup(f.path) ? h('span', { class: 'lib-bk' }, '백업') : null);
+      const thumb = h('button', { class: 'lib-thumb', title: trashed ? '크게 보기' : '크게 보기 (두 번 누르면 편집기에서 열기)', onclick: () => view(f), ondblclick: () => { if (!trashed) openDeck(f); } }, h('span', { class: 'lib-ph' }, '…'), linked() === f.path ? h('span', { class: 'lib-now' }, '편집 중') : docs.some((d) => d.online && d.path === f.path) ? h('span', { class: 'lib-now' }, '다른 창에서 편집 중') : null, isBackup(f.path) ? h('span', { class: 'lib-bk' }, '백업') : null);
       const name = h('b', { title: titleOf(f) }, titleOf(f)), sub = h('small', null, trashed ? fmtDate(meta(f.path).trashedAt) + ' 에 버림' : subText(f));
       const el = h('div', Object.assign({ class: 'lib-card' + (picked.has(f.path) ? ' picked' : ''), 'data-path': f.path }, trashed ? {} : dragProps(f)),
         thumb, pickBox(f), trashed ? null : starBtn(f),
         h('div', { class: 'lib-meta' }, h('div', { class: 'lib-text' }, name, sub, h('small', { class: 'lib-dir', title: 'decks/' + f.path }, '📁 ' + (dirName(f.path) || 'decks') + (folderName(meta(f.path).folder) ? ' · ' + folderName(meta(f.path).folder) : ''))), more),
         h('div', { class: 'lib-actions' }, trashed
           ? [h('button', { class: 'p-btn', onclick: () => restore([f.path]).catch(fail) }, '↩ 되살리기'), h('button', { class: 'p-btn danger', onclick: () => destroy([f.path]).catch(fail) }, '완전히 삭제')]
-          : [h('button', { class: 'p-btn primary', onclick: () => openDeck(f) }, '✎ 열기'), h('button', { class: 'p-btn', onclick: () => view(f) }, '🔍 크게 보기')]));
+          : [h('button', { class: 'p-btn primary', onclick: () => openDeck(f) }, '✎ 열기'), h('button', { class: 'p-btn', title: '새 편집기 창에서 열기 — 지금 발표와 나란히 편집하고 서로 복사·붙여넣기', onclick: () => openWin(f) }, '🪟 새 창'), h('button', { class: 'p-btn', title: '크게 보기', onclick: () => view(f) }, '🔍')]));
       fill(f, thumb, name, trashed ? null : sub, 236, 133);
       return el;
     }
@@ -453,6 +484,15 @@ const Library = (() => {
           : [h('button', { class: 'p-btn', onclick: () => star(paths, true).catch(fail) }, '★ 별표'), mv, h('button', { class: 'p-btn', onclick: () => trash(paths).catch(fail) }, '🗑 휴지통으로')]),
         h('span', { class: 'lib-grow' }), h('button', { class: 'p-btn', onclick: () => { picked.clear(); drawMain(); } }, '선택 해제'));
     }
+    // 다른 편집기 창에서 열려 있거나, 저장하지 않고 닫은 발표
+    const docEl = (d) => h('div', { class: 'lib-doc', 'data-doc': d.id }, h('i', null, d.online ? '🪟' : '📝'),
+      h('div', { class: 'lib-text' }, h('b', { title: d.path ? 'decks/' + d.path : '' }, d.title || '제목 없는 발표'), h('small', null, `${d.online ? '다른 창에서 편집 중' : '닫은 작업'}${d.unsaved ? ' · 저장 안 됨' : ''} · ${d.slides}장`)),
+      h('button', { class: 'p-btn primary', onclick: () => Doc.openWindow(d.id) }, d.online ? '창으로 가기' : '이어서 편집'),
+      d.online || d.id === 'main' ? null : h('button', { class: 'p-btn danger', onclick: async () => {
+        if (!window.confirm(`“${d.title || '제목 없는 발표'}” 의 저장하지 않은 수정 내용을 버릴까요? 되돌릴 수 없습니다.\n(이미 저장한 발표 파일은 그대로 있습니다.)`)) return;
+        try { await api('/api/docs?doc=' + d.id, { method: 'DELETE' }); } catch (e) { fail(e); }
+        await load().catch(fail);
+      } }, '버리기'));
     function drawMain() {
       const t = nav.type;
       layoutBtn.textContent = layout === 'grid' ? '☰ 목록' : '▦ 격자';
@@ -461,7 +501,11 @@ const Library = (() => {
       const fd = t === 'folder' ? lib.folders.find((x) => x.id === nav.id) : null;
       title.replaceChildren(...(fd ? [h('button', { class: 'lib-crumb', onclick: () => go('all') }, '모든 발표'), ' › ', fd.name] : [(NAV.concat(NAV2).find((x) => x[0] === t) || [])[1] || '']));
       let list = [];
-      if (t === 'recent') list = sorted(live());
+      if (t === 'recent') {
+        const ds = docs.filter((d) => d.id !== Doc.id && (d.online || d.unsaved));
+        if (ds.length && !query) body.append(h('div', { class: 'lib-h' }, '열려 있는 창 · 이어서 작업'), h('div', { class: 'lib-docs' }, ds.map(docEl)), h('div', { class: 'lib-h' }, '발표'));
+        list = sorted(live());
+      }
       else if (t === 'all') {
         tools.append(h('button', { class: 'p-btn', onclick: () => newFolder().catch(fail) }, '＋ 새 모음'));
         if (lib.folders.length && !query) {
@@ -486,7 +530,9 @@ const Library = (() => {
     }
     function draw() { drawSide(); drawMain(); }
     async function load() {
-      const [a, b] = await Promise.all([api('/api/decks'), api('/api/library')]);
+      const [a, b, c] = await Promise.all([api('/api/decks'), api('/api/library'), Doc.list().catch(() => [])]);
+      docs = c;
+      await checkLink();
       const old = new Map(files.map((f) => [f.path, f]));
       files = a.files.filter((f) => /\.json$/i.test(f.path) && !SKIP.has(f.path)).map((f) => Object.assign({}, f, old.has(f.path) && old.get(f.path).mtime === f.mtime ? { title: old.get(f.path).title, slides: old.get(f.path).slides } : {}));
       lib = { folders: Array.isArray(b.folders) ? b.folders : [], items: b.items && typeof b.items === 'object' ? b.items : {} };

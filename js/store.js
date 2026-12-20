@@ -914,6 +914,13 @@ const Store = (() => {
     dirty: false,
 
     init() {
+      if (!Doc.isMain) { // 서버에만 있는 문서 — Live.init 이 불러올 때까지 빈 슬라이드
+        this.deck = newDeck('16:9', 'classic');
+        this.deck.slides.push(mkSlide());
+        this.cur = 0;
+        this.wantCur = +(Doc.get(KEY + '.cur') || 0);
+        return;
+      }
       try {
         const raw = localStorage.getItem(KEY);
         if (raw) this.deck = JSON.parse(raw);
@@ -972,8 +979,8 @@ const Store = (() => {
     },
     saveNow() {
       try {
-        localStorage.setItem(KEY, JSON.stringify(this.deck));
-        localStorage.setItem(KEY + '.cur', String(this.cur));
+        if (Doc.isMain) localStorage.setItem(KEY, JSON.stringify(this.deck));
+        Doc.set(KEY + '.cur', String(this.cur));
         this.dirty = false;
         const st = document.getElementById('save-state');
         if (st) st.textContent = '자동 저장됨 ' + new Date().toLocaleTimeString().replace(/:\d+$/, '').replace(/:\d+ /, ' ');
@@ -1001,7 +1008,7 @@ const Store = (() => {
       if (i < 0 || i >= this.deck.slides.length) return;
       this.cur = i;
       this.sel = [];
-      try { localStorage.setItem(KEY + '.cur', String(i)); } catch (e) { /* ignore */ }
+      Doc.set(KEY + '.cur', String(i));
       listeners.forEach((fn) => fn({ slideChanged: true }));
     },
 

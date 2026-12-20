@@ -78,6 +78,8 @@ button { cursor: pointer; }
 .thumb.on { background: var(--accent-soft); border-radius: 8px; box-shadow: 0 0 0 4px var(--accent-soft); }
 .thumb.on .thumb-num { color: var(--accent); font-weight: 800; }
 .thumb.on .thumb-num::before { content: ''; position: absolute; left: -4px; top: 0; bottom: 0; width: 4px; border-radius: 0 3px 3px 0; background: var(--accent); }
+.thumb.picked { background: var(--accent-soft); border-radius: 8px; box-shadow: 0 0 0 4px var(--accent-soft); }
+.thumb.picked .thumb-view { box-shadow: 0 0 0 3px #748ffc; }
 .thumb-tools { position: absolute; right: 4px; top: 4px; display: none; gap: 3px; }
 .thumb:hover .thumb-tools { display: flex; }
 .thumb-tools button { width: 22px; height: 22px; border: 0; border-radius: 4px; background: rgba(20,24,35,.75); color: #fff; font-size: 11px; padding: 0; }
@@ -690,6 +692,14 @@ body.presenting > *:not(.hp-pres):not(#toasts) { visibility: hidden; }
 .lib-list { display: flex; flex-direction: column; gap: 2px; }
 .lib-row { display: flex; align-items: center; gap: 12px; padding: 5px 8px; border: 1px solid transparent; border-radius: 8px; min-width: 0; }
 .lib-row:hover { background: #f3f5fa; }
+.lib-docs { display: grid; grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); gap: 8px; margin-bottom: 14px; }
+.lib-doc { display: flex; align-items: center; gap: 10px; padding: 9px 12px; border: 1px solid var(--line); border-radius: 10px; background: #fff; min-width: 0; }
+.lib-doc > i { font-style: normal; font-size: 20px; }
+.lib-doc .lib-text { flex: 1; min-width: 0; }
+.lib-doc .p-btn { flex: none; }
+.deck-open-row { display: flex; align-items: center; gap: 6px; }
+.deck-open-row .deck-open-file { flex: 1; min-width: 0; }
+.deck-open-row .p-btn { flex: none; }
 .lib-mini-thumb { flex: none; width: 68px; height: 40px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 5px; background: #e9ecf3; overflow: hidden; cursor: zoom-in; }
 .lib-rname { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lib-rcol { flex: none; width: 150px; color: #8a92a6; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

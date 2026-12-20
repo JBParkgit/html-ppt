@@ -15,24 +15,86 @@ const Live = (() => {
     if (!/^https?:$/.test(location.protocol)) return;
     let st;
     try {
-      const r = await fetch('/api/state', { cache: 'no-store' });
-      if (!r.ok) return;
+      const r = await fetch(Doc.q('/api/state'), { cache: 'no-store' });
+      if (!r.ok) { if (!Doc.isMain) lost(); return; }
       st = await r.json();
-    } catch (e) { return; }
+    } catch (e) { if (!Doc.isMain) lost(); return; }
     L.on = true;
     L.cmdSeq = st.cmdSeq || 0;
-    if (st.rev > 0 && st.slides > 0) await L.pull(true);
-    else { L.rev = st.rev; L.push(true); }
+    const fresh = !(st.rev > 0 && st.slides > 0);
+    L.linkSeq = st.linkSeq || 0;
+    if (!Doc.isMain || st.path || st.sig) adoptLink(st); // 이어진 파일과 저장 지문은 서버에 있는 것이 기준이다
+    else Doc.sendMeta();
+    if (!fresh) { await L.pull(true); restoreUnsent(); }
+    else { L.rev = st.rev; if (Doc.isMain) L.push(true); }
     const orig = Store.saveNow.bind(Store);
     Store.saveNow = function () { const ok = orig(); L.push(); return ok; };
     Store.on(scheduleSelection);
     document.addEventListener('selectionchange', () => { if (Editor.editing) scheduleSelection(); });
     L.sendSelection(true);
     setInterval(poll, 1200);
+    poll();
+    window.addEventListener('focus', poll);
+    window.addEventListener('pagehide', leave);
     indicator('🔗 Claude 연동', true);
     setTimeout(() => L.backupMedia(), 1500);
-    document.getElementById('live-state').title = '로컬 서버(server.js)와 실시간 연동 중입니다. Claude 스킬이 슬라이드를 바꾸면 자동으로 반영됩니다. (덱 파일: decks/live.hppt.json)';
+    document.getElementById('live-state').title = '로컬 서버(server.js)와 실시간 연동 중입니다. Claude 스킬이 슬라이드를 바꾸면 자동으로 반영됩니다. (덱 파일: decks/' + (Doc.isMain ? 'live.hppt.json' : 'live/' + Doc.id + '.hppt.json') + ')';
+    if (fresh && !Doc.isMain) await firstOpen(st.path);
   };
+
+  function adoptLink(st) {
+    Doc.set('hppt.libPath', st.path);
+    Doc.set('hppt.savedSig', st.sig);
+  }
+
+  // 새 창이 처음 열렸을 때: 정해 둔 발표 파일을 열거나, 새 프레젠테이션 창을 띄운다
+  async function firstOpen(path) {
+    if (Doc.wantsNew) {
+      history.replaceState(null, '', location.pathname + '?doc=' + Doc.id);
+      Library.markSaved();
+      App.themeGallery('new');
+      return;
+    }
+    if (!path) { Library.markSaved(); return; }
+    const url = '/decks/' + path.split('/').map(encodeURIComponent).join('/');
+    try {
+      const r = await fetch(url, { cache: 'no-store' });
+      if (!r.ok) throw new Error(r.status);
+      await IO.openProject(new File([await r.blob()], path.slice(path.lastIndexOf('/') + 1), { type: 'application/json' }), { url, asked: true });
+      Store.resetHistory(); // 불러오기 전의 빈 슬라이드로 되돌아가지 않게
+      Store.emit({ structure: true });
+    } catch (e) { UI.toast('파일을 열 수 없습니다: decks/' + path, 'error'); }
+  }
+
+  // 주소의 문서가 서버에 없다 (버렸거나, 서버가 꺼져 있음)
+  function lost() {
+    const path = Doc.get('hppt.libPath');
+    UI.modal('이 창의 발표를 불러오지 못했습니다', Panels.h('p', null, '로컬 서버(start.bat)가 꺼져 있거나, 이 작업이 정리되었습니다. 이 화면에서 편집한 내용은 저장되지 않습니다.'), [
+      ['새로고침', () => { location.reload(); return false; }],
+      ['기본 편집기로 가기', () => { location.href = location.pathname; return false; }, path ? '' : 'primary'],
+      ...(path ? [['발표 파일 다시 열기', () => { Doc.openFile(path).catch((e) => UI.toast(e.message, 'error')); return false; }, 'primary']] : []),
+    ]);
+  }
+
+  /* 창을 닫을 때 아직 서버에 올리지 못한 마지막 수정은 이 브라우저에 남겨 두고, 다음에 열 때 올린다 */
+  const UNSENT = 'hppt.unsent';
+  function leave() {
+    try { if (L.lastJson && JSON.stringify(Store.deck) !== L.lastJson) Doc.set(UNSENT, JSON.stringify({ rev: L.rev, deck: Store.deck })); } catch (e) { /* 저장소 막힘 */ }
+    navigator.sendBeacon(Doc.q('/api/docs/bye'), JSON.stringify({ source: L.id }));
+  }
+  function restoreUnsent() {
+    const raw = Doc.get(UNSENT);
+    if (!raw) return;
+    Doc.set(UNSENT, '');
+    try {
+      const u = JSON.parse(raw);
+      if (u.rev !== L.rev) return; // 그 사이 다른 곳에서 바뀌었다
+      Store.deck = u.deck;
+      Store.cur = Math.min(Store.cur, u.deck.slides.length - 1);
+      Store.emit({ structure: true });
+      document.getElementById('doc-title').value = u.deck.title || '';
+    } catch (e) { /* 무시 */ }
+  }
 
   L.push = function (now) {
     if (!L.on) return;
@@ -41,14 +103,17 @@ const Live = (() => {
       const j = JSON.stringify(Store.deck);
       if (j === L.lastJson) return;
       try {
-        const r = await fetch('/api/deck', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ deck: Store.deck, source: L.id, baseRev: L.rev }) });
+        const r = await fetch(Doc.q('/api/deck' + (L.gone ? '?create=1' : '')), { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ deck: Store.deck, source: L.id, baseRev: L.rev }) });
         if (r.status === 409) { await L.pull(false, '다른 곳(Claude)에서 바뀐 내용으로 갱신했습니다'); return; }
         if (!r.ok) throw new Error(r.status);
         L.rev = (await r.json()).rev;
         L.lastJson = j;
+        L.failed = false;
+        if (L.gone) { L.gone = false; Doc.sendMeta(); L.sendSelection(true); }
         L.backupMedia();
         indicator('🔗 Claude 연동', true);
       } catch (e) {
+        L.failed = true; // 서버가 다시 켜지면 poll 이 올린다
         indicator('⚠ 연동 끊김', false);
       }
     }, now ? 0 : 400);
@@ -76,7 +141,7 @@ const Live = (() => {
     if (!force && body === lastSel) return;
     lastSel = body;
     try {
-      await fetch('/api/selection', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body });
+      await fetch(Doc.q('/api/selection'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body });
     } catch (e) { lastSel = ''; /* 다음 변경 때 다시 보냄 */ }
   };
 
@@ -105,7 +170,7 @@ const Live = (() => {
 
   L.pull = async function (initial, msg) {
     try {
-      const r = await fetch('/api/deck', { cache: 'no-store' });
+      const r = await fetch(Doc.q('/api/deck'), { cache: 'no-store' });
       const data = await r.json();
       if (!data.deck) return;
       apply(data.deck, data.rev, data.source, initial, msg);
@@ -133,6 +198,7 @@ const Live = (() => {
     }
     if (!initial) Store.checkpoint();
     Store.deck = deck;
+    if (initial && Store.wantCur) Store.cur = Store.wantCur;
     Store.cur = Math.max(0, Math.min(Store.cur, deck.slides.length - 1));
     Store.sel = Store.sel.filter((id) => Store.slide().elements.some((e) => e.id === id));
     Panels.invalidateThumbs();
@@ -146,11 +212,17 @@ const Live = (() => {
     if (polling) return;
     polling = true;
     try {
-      const r = await fetch('/api/state?editor=1', { cache: 'no-store' });
+      const r = await fetch(Doc.q('/api/state?editor=' + L.id + (document.hasFocus() ? '&focus=1' : '')), { cache: 'no-store' });
+      if (r.status === 404 && !Doc.isMain) { // 서버에서 자리가 사라졌다(오래 잠든 창 등) → 지금 내용으로 다시 만든다
+        if (L.lastJson || L.failed) { L.gone = true; L.rev = 0; L.lastJson = ''; L.push(true); }
+        return;
+      }
       const st = await r.json();
       indicator('🔗 Claude 연동', true);
+      if ((st.linkSeq || 0) !== L.linkSeq) { if (st.linkSeq) adoptLink(st); L.linkSeq = st.linkSeq || 0; }
       if (st.hasSelection === false) L.sendSelection(true); // 서버가 다시 시작되면 선택 정보가 비어 있다
       if ((st.rev !== L.rev && st.source !== L.id) || L.deferred) await L.pull(false);
+      else if (L.failed) L.push(true);
       if (st.cmdSeq > L.cmdSeq) { L.cmdSeq = st.cmdSeq; exec(st.cmd); }
     } catch (e) {
       indicator('⚠ 연동 끊김', false);
