@@ -509,7 +509,10 @@ const App = (() => {
     const d = Store.deck, t = theme();
     const s = Math.round(300 * k());
     const line = shape === 'line';
-    A.addElement(mkEl('shape', { shape, x: Math.round((d.width - s) / 2), y: Math.round((d.height - (line ? 40 : s)) / 2), w: line ? s * 1.5 : s, h: line ? 40 : s, fill: t.accent, fontSize: Math.round(36 * k()), lineWidth: 6 }));
+    // 도형마다 어울리는 처음 비율(ratio = 가로/세로)로 넣는다. 넓이는 비슷하게 맞춘다
+    const q = Math.sqrt((Core.SHAPES[shape] || {}).ratio || 1);
+    const w = line ? s * 1.5 : Math.round(s * q), h = line ? 40 : Math.round(s / q);
+    A.addElement(mkEl('shape', { shape, x: Math.round((d.width - w) / 2), y: Math.round((d.height - h) / 2), w, h, fill: t.accent, fontSize: Math.round(36 * k()), lineWidth: 6 }));
   };
 
   A.addEmbed = function () {
@@ -1111,14 +1114,21 @@ const App = (() => {
   A.shapePicker = function (anchor) {
     document.querySelectorAll('.pop-menu').forEach((x) => x.remove());
     const m = Panels.h('div', { class: 'pop-menu ctx-menu shape-pop' });
-    Object.entries(Core.SHAPES).forEach(([key, s]) => {
-      const prev = Panels.h('i', { style: key === 'line' ? 'height:4px;margin-top:12px;border-radius:2px' : `${s.clip ? 'clip-path:' + s.clip + ';' : ''}${s.radius != null ? 'border-radius:' + (typeof s.radius === 'number' ? Math.min(8, s.radius) + 'px' : s.radius) : ''}` });
-      m.appendChild(Panels.h('button', { title: s.label, onclick: () => { m.remove(); A.addShape(key); } }, prev, Panels.h('span', null, s.label)));
+    const box = (s) => { const r = Math.max(0.25, s.ratio || 1.2); return r > 34 / 28 ? [34, 34 / r] : [28 * r, 28]; };
+    const add = (key) => {
+      const s = Core.SHAPES[key], [bw, bh] = box(s);
+      const prev = Panels.h('i', { style: key === 'line' ? 'height:4px;margin-top:12px;border-radius:2px' : `width:${bw.toFixed(1)}px;height:${bh.toFixed(1)}px;${s.clip ? 'clip-path:' + s.clip + ';' : ''}${s.radius != null ? 'border-radius:' + (typeof s.radius === 'number' ? Math.min(8, s.radius) + 'px' : s.radius) : ''}` });
+      m.appendChild(Panels.h('button', { title: s.label, onclick: () => { m.remove(); A.addShape(key); } }, Panels.h('b', null, prev), Panels.h('span', null, s.label)));
+    };
+    Core.SHAPE_CATS.forEach(([cat, keys]) => {
+      m.appendChild(Panels.h('div', { class: 'shape-cat' }, cat));
+      keys.forEach(add);
     });
     document.body.appendChild(m);
     const r = UI.rectOf(anchor);
-    m.style.left = Math.min(r.left, innerWidth - 330) + 'px';
+    m.style.left = Math.max(8, Math.min(r.left, innerWidth - m.offsetWidth - 10)) + 'px';
     m.style.top = r.bottom + 4 + 'px';
+    m.style.maxHeight = Math.max(200, innerHeight - r.bottom - 16) + 'px';
     setTimeout(() => document.addEventListener('pointerdown', function off(e) { if (!m.contains(e.target)) { m.remove(); document.removeEventListener('pointerdown', off); } }), 0);
   };
 

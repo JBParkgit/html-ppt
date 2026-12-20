@@ -427,7 +427,8 @@ const Panels = (() => {
     if (el.type === 'text' || el.type === 'shape') {
       if (el.type === 'shape') {
         body.appendChild(section('도형',
-          row('모양', select(el, 'shape', Object.entries(Core.SHAPES).map(([k, v]) => [k, v.label]), { rebuild: true })),
+          row('모양', h('select', { class: 'p-sel', onchange: (e) => { setEls('shape', e.target.value, { rebuild: true }); done(); } },
+            Core.SHAPE_CATS.map(([cat, keys]) => h('optgroup', { label: cat }, keys.map((k) => h('option', { value: k, selected: el.shape === k }, Core.SHAPES[k].label)))))),
           row('채우기', color(el, 'fill', '#4dabf7'), h('button', { class: 'p-mini', onclick: () => { setEls('fill', 'transparent'); done(); } }, '없음')),
           el.shape === 'line' ? row('선 두께', num(el, 'lineWidth', { def: 6, min: 1 })) : null,
           el.shape !== 'line' ? row('테두리', num(el, 'borderWidth', { def: 0, min: 0 }), color(el, 'borderColor', '#000000')) : null,

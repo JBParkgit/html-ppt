@@ -119,6 +119,128 @@ function PlayerCore() {
     speech: { label: '말풍선', clip: 'polygon(0 0,100% 0,100% 75%,40% 75%,20% 100%,22% 75%,0 75%)' },
     line: { label: '선' },
   };
+  // 도형은 상자 크기에 맞춰 늘어나도록 윤곽을 %(0~100) 좌표의 다각형(clip-path)으로 그린다.
+  // 곡선은 아래 도우미가 짧은 직선으로 나눈다. ratio = 처음 넣을 때의 가로/세로 비율
+  // 한 점에서 퍼지는 방사형 빛살(햇살·폭발 모양)은 욱일기를 연상시켜 넣지 않는다.
+  const shpNum = (v) => String(Math.round(v * 100) / 100);
+  // 경로 문자열(M L C Q Z, 절대 좌표) → 점 목록의 목록
+  function shpPath(d) {
+    const tok = d.match(/[MLCQZ]|-?[\d.]+/g) || [], subs = [];
+    let cur = null, p = [0, 0], c = '', i = 0;
+    const pt = () => [+tok[i++], +tok[i++]];
+    while (i < tok.length) {
+      if (/[MLCQZ]/.test(tok[i])) c = tok[i++];
+      if (c === 'Z') continue;
+      if (c === 'M') { p = pt(); cur = [p]; subs.push(cur); c = 'L'; }
+      else if (c === 'L') { p = pt(); cur.push(p); }
+      else {
+        const a = pt(), b = c === 'C' ? pt() : a, e = pt(), s = p;
+        for (let k = 1; k <= 14; k++) {
+          const t = k / 14, u = 1 - t;
+          cur.push([0, 1].map((j) => (c === 'C' ? u * u * u * s[j] + 3 * u * u * t * a[j] + 3 * u * t * t * b[j] + t * t * t * e[j] : u * u * s[j] + 2 * u * t * a[j] + t * t * e[j])));
+        }
+        p = e;
+      }
+    }
+    return subs;
+  }
+  // 타원 호 (각도는 도, 오른쪽이 0이고 시계 방향)
+  function shpArc(cx, cy, rx, ry, a0, a1, n) {
+    n = n || Math.max(6, Math.round(Math.abs(a1 - a0) / 7));
+    return Array.from({ length: n + 1 }, (_, i) => { const a = (a0 + (a1 - a0) * i / n) * Math.PI / 180; return [cx + rx * Math.cos(a), cy + ry * Math.sin(a)]; });
+  }
+  const shpDot = (cx, cy, rx, ry) => shpArc(cx, cy, rx, ry == null ? rx : ry, 0, 360);
+  // 점 목록 여러 개를 다각형 하나로 잇는다. hole 이면 겹친 곳이 뚫린다
+  function shpClip(subs, hole) {
+    const f = subs[0][0], out = [];
+    subs.forEach((s, i) => { out.push(...s); if (i) out.push(s[0], f); else if (subs.length > 1) out.push(f); });
+    return `polygon(${hole ? 'evenodd,' : ''}${out.map((p) => p.map((v) => shpNum(v) + '%').join(' ')).join(',')})`;
+  }
+  const shpD = (d, hole) => shpClip(shpPath(d), hole);
+  const shpPolar = (n, f) => Array.from({ length: n }, (_, i) => { const a = i / n * 2 * Math.PI - Math.PI / 2, r = f(i); return [50 + r * Math.cos(a), 50 + r * Math.sin(a)]; });
+
+  Object.assign(SHAPES, {
+    // 기본
+    trapezoid: { label: '사다리꼴', clip: shpD('M22 0L78 0L100 100L0 100'), ratio: 1.4 },
+    'half-circle': { label: '반원', clip: shpClip([shpArc(50, 100, 50, 100, 180, 360)]), ratio: 2 },
+    'quarter-circle': { label: '사분원', clip: shpClip([[[0, 100]].concat(shpArc(0, 100, 100, 100, -90, 0))]) },
+    pie: { label: '파이', clip: shpClip([[[50, 50]].concat(shpArc(50, 50, 50, 50, 0, 270))]) },
+    donut: { label: '도넛', clip: shpClip([shpDot(50, 50, 50), shpDot(50, 50, 29)], true) },
+    'arc-band': { label: '반원 띠', clip: shpClip([shpArc(50, 100, 50, 100, 180, 360).concat(shpArc(50, 100, 30, 60, 360, 180))]), ratio: 2 },
+    frame: { label: '액자 틀', clip: shpD('M0 0L100 0L100 100L0 100Z M12 12L88 12L88 88L12 88Z', true) },
+    'l-shape': { label: 'ㄴ자', clip: shpD('M0 0L36 0L36 64L100 64L100 100L0 100') },
+    snip: { label: '잘린 모서리', clip: shpD('M0 0L82 0L100 18L100 100L0 100') },
+    plaque: { label: '오목 모서리', clip: shpD('M14 0L86 0Q86 14 100 14L100 86Q86 86 86 100L14 100Q14 86 0 86L0 14Q14 14 14 0'), ratio: 1.4 },
+    arch: { label: '아치', clip: shpClip([shpArc(50, 45, 50, 45, 180, 360).concat([[100, 100], [0, 100]])]), ratio: 0.8 },
+    teardrop: { label: '눈물방울', clip: shpClip([[[100, 0]].concat(shpArc(50, 50, 50, 50, 0, 270))]) },
+    blob: { label: '자유로운 원', clip: shpD('M24 10C42 -8 62 8 78 12C100 18 104 44 92 60C82 76 84 94 60 99C38 104 30 88 14 78C-6 66 -2 34 24 10') },
+    // 화살표
+    'arrow-up': { label: '위쪽 화살표', clip: shpD('M30 100L30 38L0 38L50 0L100 38L70 38L70 100') },
+    'arrow-down': { label: '아래쪽 화살표', clip: shpD('M30 0L30 62L0 62L50 100L100 62L70 62L70 0') },
+    'arrow-both': { label: '양쪽 화살표', clip: shpD('M0 50L26 0L26 30L74 30L74 0L100 50L74 100L74 70L26 70L26 100'), ratio: 1.8 },
+    'arrow-updown': { label: '위아래 화살표', clip: shpD('M50 0L100 26L70 26L70 74L100 74L50 100L0 74L30 74L30 26L0 26'), ratio: 0.56 },
+    'arrow-home': { label: '오각 화살표', clip: shpD('M0 0L74 0L100 50L74 100L0 100'), ratio: 1.8 },
+    'arrow-notched': { label: '꼬리 화살표', clip: shpD('M0 28L60 28L60 0L100 50L60 100L60 72L0 72L14 50'), ratio: 1.5 },
+    'arrow-bent': { label: '꺾인 화살표', clip: shpD('M0 100L0 48Q0 18 30 18L64 18L64 0L100 31L64 62L64 44L34 44Q26 44 26 52L26 100') },
+    'arrow-uturn': { label: '유턴 화살표', clip: shpD('M0 100L0 42C0 -12 80 -12 80 42L80 56L100 56L67 92L34 56L54 56L54 42C54 20 26 20 26 42L26 100') },
+    'arrow-cycle': { label: '순환 화살표', clip: shpClip([shpArc(50, 56, 44, 44, -15, 270).concat([[50, 0], [80, 23], [50, 46]], shpArc(50, 56, 24, 24, 270, -15))]) },
+    // 말풍선 · 강조
+    'speech-round': { label: '둥근 말풍선', clip: shpD('M12 0L88 0Q100 0 100 14L100 62Q100 76 88 76L44 76L20 100L25 76L12 76Q0 76 0 62L0 14Q0 0 12 0'), ratio: 1.5 },
+    'speech-ellipse': { label: '타원 말풍선', clip: shpClip([shpArc(50, 41, 50, 41, 135, 472).concat([[14, 100]])]), ratio: 1.4 },
+    'speech-right': { label: '오른쪽 말풍선', clip: shpD('M12 0L88 0Q100 0 100 14L100 62Q100 76 88 76L75 76L80 100L56 76L12 76Q0 76 0 62L0 14Q0 0 12 0'), ratio: 1.5 },
+    thought: { label: '생각 풍선', clip: shpClip([shpDot(26, 40, 22, 24), shpDot(46, 24, 23, 24), shpDot(70, 30, 22, 24), shpDot(80, 46, 20, 22), shpDot(54, 54, 28, 24), shpDot(24, 82, 8, 8), shpDot(10, 95, 5, 5)]), ratio: 1.3 },
+    banner: { label: '리본 띠', clip: shpD('M0 18L16 18L16 0L84 0L84 18L100 18L92 59L100 100L74 100L74 82L26 82L26 100L0 100L8 59'), ratio: 3.2 },
+    'ribbon-tag': { label: '깃발 띠', clip: shpD('M0 0L100 0L86 50L100 100L0 100'), ratio: 2.6 },
+    flag: { label: '물결 깃발', clip: shpD('M0 14C20 -4 36 -4 52 9C68 22 84 22 100 6L100 86C84 102 68 102 52 89C36 76 20 76 0 94'), ratio: 1.6 },
+    bookmark: { label: '책갈피', clip: shpD('M0 0L100 0L100 100L50 76L0 100'), ratio: 0.7 },
+    badge: { label: '물결 배지', clip: shpClip([shpPolar(144, (i) => 46.5 + 3.5 * Math.cos(i / 144 * 2 * Math.PI * 12))]) },
+    'bracket-left': { label: '왼쪽 괄호', clip: shpD('M0 0L100 0L100 8L34 8L34 92L100 92L100 100L0 100'), ratio: 0.22 },
+    'bracket-right': { label: '오른쪽 괄호', clip: shpD('M100 0L0 0L0 8L66 8L66 92L0 92L0 100L100 100'), ratio: 0.22 },
+    check: { label: '체크', clip: shpD('M0 54L15 38L37 62L85 8L100 23L38 92'), ratio: 1.15 },
+    xmark: { label: '엑스', clip: shpD('M16 0L50 34L84 0L100 16L66 50L100 84L84 100L50 66L16 100L0 84L34 50L0 16') },
+    // 사물 · 자연
+    star4: { label: '반짝임', clip: shpD('M50 0Q54 46 100 50Q54 54 50 100Q46 54 0 50Q46 46 50 0') },
+    star6: { label: '육각별', clip: shpD('M50 0L65 25L95 25L80 50L95 75L65 75L50 100L35 75L5 75L20 50L5 25L35 25') },
+    heart: { label: '하트', clip: shpD('M50 100C20 74 0 54 0 29C0 10 13 0 27 0C38 0 46 6 50 16C54 6 62 0 73 0C87 0 100 10 100 29C100 54 80 74 50 100'), ratio: 1.1 },
+    cloud: { label: '구름', clip: shpClip([shpDot(20, 66, 20, 30), shpDot(40, 36, 23, 36), shpDot(66, 42, 20, 32), shpDot(82, 68, 18, 28), shpPath('M20 50L82 50L82 96L20 96')[0]]), ratio: 1.6 },
+    moon: { label: '초승달', clip: shpD('M70 0C28 0 0 22 0 50C0 78 28 100 70 100C84 100 94 97 100 92C66 90 44 74 44 50C44 26 66 10 100 8C94 3 84 0 70 0'), ratio: 0.85 },
+    drop: { label: '물방울', clip: shpD('M50 0C62 22 100 46 100 68C100 87 78 100 50 100C22 100 0 87 0 68C0 46 38 22 50 0'), ratio: 0.72 },
+    leaf: { label: '잎', clip: shpD('M0 100C-4 40 30 0 100 0C100 70 60 104 14 92L6 100') },
+    flame: { label: '불꽃', clip: shpD('M52 0C58 22 92 38 92 68C92 88 74 100 50 100C26 100 8 88 8 66C8 50 18 40 26 28C28 42 34 46 40 46C50 38 42 16 52 0'), ratio: 0.75 },
+    wave: { label: '물결', clip: shpD('M0 30C12 -5 22 -5 33 30C45 65 55 65 67 30C78 -5 88 -5 100 30L100 100L0 100'), ratio: 2.4 },
+    mountain: { label: '산', clip: shpD('M0 100L34 14L50 48L66 24L100 100'), ratio: 1.6 },
+    lightning: { label: '번개', clip: shpD('M58 0L8 56L42 56L28 100L92 38L54 38L76 0'), ratio: 0.7 },
+    gear: { label: '톱니바퀴', clip: shpClip([shpPolar(64, (i) => (i % 8 < 2 || i % 8 > 6 ? 50 : 39)), shpDot(50, 50, 16)], true) },
+    shield: { label: '방패', clip: shpD('M50 0C64 10 82 14 100 14C100 58 88 84 50 100C12 84 0 58 0 14C18 14 36 10 50 0'), ratio: 0.85 },
+    crown: { label: '왕관', clip: shpD('M0 14L26 48L50 0L74 48L100 14L90 100L10 100'), ratio: 1.4 },
+    house: { label: '집', clip: shpD('M50 0L100 44L88 44L88 100L60 100L60 66L40 66L40 100L12 100L12 44L0 44') },
+    person: { label: '사람', clip: shpClip([shpDot(50, 22, 26, 22), shpPath('M0 100L0 84C0 60 18 50 50 50C82 50 100 60 100 84L100 100')[0]]), ratio: 0.85 },
+    pin: { label: '위치 표시', clip: shpClip([shpPath('M50 100C34 76 0 60 0 34C0 14 22 0 50 0C78 0 100 14 100 34C100 60 66 76 50 100')[0], shpDot(50, 34, 18, 12.5)], true), ratio: 0.7 },
+    // 성경 · 교회
+    'latin-cross': { label: '십자가', clip: shpD('M39 0L61 0L61 26L100 26L100 43L61 43L61 100L39 100L39 43L0 43L0 26L39 26'), ratio: 0.68 },
+    church: { label: '예배당', clip: shpD('M47 0L53 0L53 8L61 8L61 14L53 14L53 24L78 48L78 58L100 70L100 100L58 100L58 80Q50 68 42 80L42 100L0 100L0 70L22 58L22 48L47 24L47 14L39 14L39 8L47 8') },
+    fish: { label: '물고기', clip: shpD('M0 50C18 10 54 4 78 38L100 10L94 50L100 90L78 62C54 96 18 90 0 50'), ratio: 2 },
+    tablets: { label: '두 돌판', clip: shpClip([shpArc(24, 24, 24, 24, 180, 360).concat([[48, 100], [0, 100]]), shpArc(76, 24, 24, 24, 180, 360).concat([[100, 100], [52, 100]])]), ratio: 1.15 },
+    book: { label: '펼친 책', clip: shpD('M0 8Q28 -8 49 12L49 100Q28 82 0 94Z M100 8Q72 -8 51 12L51 100Q72 82 100 94'), ratio: 1.5 },
+    ark: { label: '방주', clip: shpD('M0 52L15 52L15 30L7 30L24 2L76 2L93 30L85 30L85 52L100 52C98 80 90 100 78 100L22 100C10 100 2 80 0 52'), ratio: 1.9 },
+    scroll: { label: '두루마리', clip: shpD('M12 0L88 0Q100 0 100 10Q100 20 88 20L88 80Q100 80 100 90Q100 100 88 100L12 100Q0 100 0 90Q0 80 12 80L12 20Q0 20 0 10Q0 0 12 0'), ratio: 0.85 },
+    chalice: { label: '잔', clip: shpD('M8 0L92 0C92 34 78 52 57 56L57 84Q78 86 82 100L18 100Q22 86 43 84L43 56C22 52 8 34 8 0'), ratio: 0.75 },
+    // 순서도 · 구성
+    document: { label: '문서', clip: shpD('M0 0L100 0L100 86C75 68 60 78 48 88C32 102 14 102 0 92'), ratio: 1.4 },
+    funnel: { label: '깔때기', clip: shpD('M0 0L100 0L62 56L62 100L38 84L38 56') },
+    delay: { label: '지연(순서도)', clip: shpClip([[[0, 0]].concat(shpArc(60, 50, 40, 50, -90, 90), [[0, 100]])]), ratio: 1.5 },
+    stairs: { label: '계단', clip: shpD('M0 100L0 75L25 75L25 50L50 50L50 25L75 25L75 0L100 0L100 100'), ratio: 1.3 },
+  });
+  // 삽입 창과 모양 목록의 분류 (어느 분류에도 없는 도형은 '기타'로 나온다)
+  const SHAPE_CATS = [
+    ['기본', ['rect', 'rounded', 'ellipse', 'pill', 'triangle', 'right-triangle', 'diamond', 'parallelogram', 'trapezoid', 'pentagon', 'hexagon', 'octagon', 'half-circle', 'quarter-circle', 'pie', 'donut', 'arc-band', 'frame', 'l-shape', 'snip', 'plaque', 'arch', 'teardrop', 'blob', 'line']],
+    ['화살표', ['arrow-right', 'arrow-left', 'arrow-up', 'arrow-down', 'arrow-both', 'arrow-updown', 'chevron', 'arrow-home', 'arrow-notched', 'arrow-bent', 'arrow-uturn', 'arrow-cycle']],
+    ['말풍선 · 강조', ['speech', 'speech-round', 'speech-right', 'speech-ellipse', 'thought', 'banner', 'ribbon-tag', 'flag', 'bookmark', 'badge', 'bracket-left', 'bracket-right', 'check', 'xmark', 'cross']],
+    ['사물 · 자연', ['star', 'star4', 'star6', 'heart', 'cloud', 'moon', 'drop', 'leaf', 'flame', 'wave', 'mountain', 'lightning', 'gear', 'shield', 'crown', 'house', 'person', 'pin']],
+    ['성경 · 교회', ['latin-cross', 'church', 'fish', 'tablets', 'book', 'ark', 'scroll', 'chalice']],
+    ['순서도 · 구성', ['document', 'funnel', 'delay', 'stairs']],
+  ];
+  { const used = new Set(SHAPE_CATS.flatMap((c) => c[1])), rest = Object.keys(SHAPES).filter((k) => !used.has(k)); if (rest.length) SHAPE_CATS.push(['기타', rest]); }
 
   /* ------------------------------------------------------------------ */
   /* 움직이는 배경 / 상호작용 / 차트 정의                                  */
@@ -3892,5 +4014,5 @@ html,body{margin:0;height:100%;background:#12141c;color:#e9ecf3;font-family:'Not
     doc.head.appendChild(st);
   }
 
-  return { glowFilter, elFilter, gradCss, shadowCss, applyBoxStyle, applyTextStyle, applyTextFill, hooks, setLive3d, elSig, tokenizeCode, matchTokens, CODE_LANGS, ANIMS, ANIM_CATS, TRANSITIONS, SHAPES, BG_FX, BG_FX_CATS, BG_FX_COLORS, BG_FX_RETIRED, ACTIONS, HOVERS, CHART_TYPES, CHART_PALETTE, renderChart, animateChart, countUp, DRAW_FX, DRAW_DIRS, pathD, pathSegs, samplePath, bez, animateVisibleCharts, renderSlide, renderElement, buildGroups, applyState, playGroup, previewAll, playTransition, Presenter, pickShowScreen, CSS, injectCSS, parseEmbed, embedSrc, esc, csvRows };
+  return { glowFilter, elFilter, gradCss, shadowCss, applyBoxStyle, applyTextStyle, applyTextFill, hooks, setLive3d, elSig, tokenizeCode, matchTokens, CODE_LANGS, ANIMS, ANIM_CATS, TRANSITIONS, SHAPES, SHAPE_CATS, BG_FX, BG_FX_CATS, BG_FX_COLORS, BG_FX_RETIRED, ACTIONS, HOVERS, CHART_TYPES, CHART_PALETTE, renderChart, animateChart, countUp, DRAW_FX, DRAW_DIRS, pathD, pathSegs, samplePath, bez, animateVisibleCharts, renderSlide, renderElement, buildGroups, applyState, playGroup, previewAll, playTransition, Presenter, pickShowScreen, CSS, injectCSS, parseEmbed, embedSrc, esc, csvRows };
 }

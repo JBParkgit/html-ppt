@@ -103,7 +103,7 @@ patch: `{ "op": "music", "track": "01", "slides": "2-4", "volume": 0.5 }`, `{ "o
 | type | 주요 속성 |
 |---|---|
 | `text` | `text`(서식 문법), fontSize, color, fontFamily, bold, italic, underline, align(left\|center\|right\|justify), valign(top\|middle\|bottom), lineHeight, letterSpacing, padding, fill(배경), borderWidth, borderColor, radius, textShadow |
-| `shape` | shape(catalog shapes: rect, rounded, ellipse, pill, triangle, diamond, star, arrow-right, chevron, hexagon, speech, line …), fill(색 또는 gradient), borderWidth/borderColor, radius, lineWidth(line) + 텍스트 속성 전부 (도형 안 글자) |
+| `shape` | shape(82종, 전체는 `deck catalog shapes`: rect, rounded, ellipse, pill, triangle, diamond, star, arrow-right, chevron, hexagon, speech, line, donut, arch, frame, arrow-bent, arrow-cycle, thought, banner, badge, heart, cloud, wave, mountain, latin-cross, church, fish, tablets, book, ark, scroll …), fill(색 또는 gradient), borderWidth/borderColor, radius, lineWidth(line) + 텍스트 속성 전부 (도형 안 글자) |
 | `image` | src, fit(cover\|contain\|fill), radius, borderWidth, borderColor, grayscale, brightness, contrast, sepia, blur, flipH, alt |
 | `video` | src, fit, autoplay, loop, muted, controls, radius, **fullscreen: true** (슬라이드 전체 크기 · 비율 유지 · 남는 부분 fill 색, 기본 검정), **trimStart / trimEnd** (초 — 원본은 그대로, 이 구간만 재생), **clickFull: true** (발표 중 클릭하면 슬라이드 전체로 커지며 소리와 함께 재생, Esc/✕ 로 복귀) |
 | `embed` | url (YouTube/Vimeo/웹페이지), autoplay, muted, loop, controls, trimStart / trimEnd (YouTube), clickFull |
